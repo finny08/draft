@@ -1,21 +1,28 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
-@font-face { font-family: 'NR'; font-weight: 500; src: url('../node_modules/@fontsource/newsreader/files/newsreader-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'NR'; src: url('../node_modules/@fontsource/newsreader/files/newsreader-latin-700-normal.woff2') format('woff2'); }
 html, body { margin: 0; width: 1024px; height: 1024px; background: transparent; overflow: hidden; }
 svg { display: block; }
 </style></head><body>
+<!-- Midnight tile, a bold serif D, and a text cursor. Laid out from the glyph's real bounds. -->
 <svg id="icon" width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fbfaf6"/><stop offset="1" stop-color="#ece8dd"/>
-    </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.22"/>
-    </filter>
-  </defs>
-  <g filter="url(#shadow)"><rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/></g>
-  <text x="478" y="700" text-anchor="middle" font-family="NR" font-weight="500" font-size="520" fill="#2b2a26">D</text>
-  <!-- the caret: a line still being written -->
-  <rect x="700" y="318" width="34" height="400" rx="17" fill="#c2643f"/>
-  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#000" stroke-opacity="0.06"/>
+  <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".3"/></filter></defs>
+  <g filter="url(#s)"><rect x="100" y="100" width="824" height="824" rx="186" fill="#0b0b0b"/></g>
+  <text id="t" x="0" y="0" font-family="NR" font-size="440" fill="#ededea">D</text>
+  <rect id="c" width="40" rx="20" fill="#9db7f5"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="3"/>
 </svg>
+<script>
+// Lay out from the glyph's ink bounds (not the font's line box) so the D and cursor sit optically centred.
+document.fonts.load('700 440px NR').then(() => {
+  const t = document.getElementById('t'), c = document.getElementById('c');
+  const ctx = document.createElement('canvas').getContext('2d'); ctx.font = '700 440px NR';
+  const m = ctx.measureText('D');
+  const inkW = m.actualBoundingBoxLeft + m.actualBoundingBoxRight, capH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+  const CW = 40, GAP = 44, H = capH * 1.12;
+  const left = 512 - (inkW + GAP + CW) / 2;
+  t.setAttribute('x', left + m.actualBoundingBoxLeft);
+  t.setAttribute('y', 512 + capH / 2 - m.actualBoundingBoxDescent);
+  c.setAttribute('x', left + inkW + GAP); c.setAttribute('y', 512 - H / 2); c.setAttribute('height', H);
+});
+</script>
 </body></html>

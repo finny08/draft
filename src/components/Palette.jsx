@@ -53,7 +53,8 @@ export default function Palette({ mode, setMode, files, commands, recentPaths, v
   const selectable = results.map((r, i) => (r.type === 'group' ? -1 : i)).filter((i) => i >= 0);
   // in the vault switcher, start on the first vault that isn't open, so ⌘⇧O ↵ flips between two vaults
   useEffect(() => {
-    const first = mode === 'vaults' && !q ? results.findIndex((r) => r.type === 'vault' && !r.current) : -1;
+    // (with only one vault, start on "Open a folder…" rather than the vault that's already open)
+    const first = mode === 'vaults' && !q ? results.findIndex((r) => (r.type === 'vault' && !r.current) || r.type === 'vault-open') : -1;
     setSel(first >= 0 ? first : selectable[0] ?? 0);
   }, [q, mode]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { listRef.current?.querySelector('.is-sel')?.scrollIntoView({ block: 'nearest' }); }, [sel]);
@@ -96,14 +97,14 @@ export default function Palette({ mode, setMode, files, commands, recentPaths, v
           {mode !== 'files' && <span className="palette-mode">{mode === 'commands' ? 'Commands' : 'Vaults'}</span>}
         </div>
         <div className="palette-list" ref={listRef} role="listbox">
-          {results.length === 0 && <div className="palette-empty">Nothing matches “{q}”.</div>}
+          {results.length === 0 && <div className="palette-empty">{q ? `Nothing matches “${q}”.` : mode === 'files' ? 'No notes yet. Type a title and press Return to create one.' : 'Nothing here yet.'}</div>}
           {results.map((r, i) => {
             if (r.type === 'group') return <div key={i} className="palette-group">{r.label}</div>;
             const num = ++n;
             const hint = num <= 9 ? `⌘${num}` : null;
             return (
               <div key={i} role="option" aria-selected={i === sel} className={`palette-item${i === sel ? ' is-sel' : ''}`} onMouseMove={() => sel !== i && setSel(i)} onMouseDown={(e) => { e.preventDefault(); pick(r, e); }}>
-                {r.type === 'cmd' && <><Command size={14} strokeWidth={1.6} /><span className="palette-label">{r.label}</span>{r.hint && <kbd>{r.hint}</kbd>}</>}
+                {r.type === 'cmd' && <><span className="palette-label">{r.label}</span>{r.hint && <kbd>{r.hint}</kbd>}</>}
                 {r.type === 'file' && <>{r.recent ? <Clock size={14} strokeWidth={1.6} /> : <FileText size={14} strokeWidth={1.6} />}<span className="palette-label">{r.f.name}</span><span className="palette-sub">{r.f.folder}</span><span className="palette-time">{relTime(r.f.mtime)}</span></>}
                 {r.type === 'create' && <><Plus size={14} strokeWidth={1.8} /><span className="palette-label">Create “{r.name}”</span></>}
                 {r.type === 'vault' && <>

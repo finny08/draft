@@ -1,21 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Hourglass, Maximize2, Minimize2, PanelRight, Code2, Square } from 'lucide-react';
+import { Maximize2, PanelRight } from 'lucide-react';
 import { buildExtensions, obsidianKey, commentKey } from '../editor/extensions.js';
 import { preservingMarkdown, detectListIndent } from '../editor/preserve.js';
 import { splitFrontmatter, wordCount, fuzzy, parseProps } from '../lib/vault.js';
 import { setAssetContext } from '../lib/assets.js';
 import { fontStack } from '../lib/themes.js';
 import FormatBar from './FormatBar.jsx';
+import FocusChrome from './FocusChrome.jsx';
 import RightPanel from './RightPanel.jsx';
 import SuggestMenu from './SuggestMenu.jsx';
 import HoverPreview from './HoverPreview.jsx';
-import { toast, Floating, IconButton } from './ui.jsx';
+import { toast, IconButton } from './ui.jsx';
 
 let hoverHideTimer = null;
 
+// Word counts per top-level block, cached on the immutable ProseMirror node:
+// typing in one paragraph only recounts that paragraph.
+const blockWords = new WeakMap();
+function docWords(doc) {
+  let n = 0;
+  doc.forEach((child) => {
+    let c = blockWords.get(child);
+    if (c == null) { c = wordCount(child.textBetween(0, child.content.size, '\n', ' ')); blockWords.set(child, c); }
+    n += c;
+  });
+  return n;
+}
+
 export default function DocView(props) {
-  const { file, files, index, vault, settings, updateSettings, route, navigate, docApi, onLocalWrite, openLinkTarget, renamePath, focus, toggleFocus, sidebarToggle } = props;
+  const { file, files, index, vault, settings, updateSettings, route, navigate, docApi, onLocalWrite, openLinkTarget, renamePath, focus, toggleFocus, sidebarToggle, session, addSessionWords, setFocusGoal } = props;
   const path = file.path;
   const draft = route.draft || null;
 
@@ -35,10 +49,7 @@ export default function DocView(props) {
   const [source, setSource] = useState(null); // markdown text while in source mode
   const [saveState, setSaveState] = useState('saved');
   const [hover, setHover] = useState(null);
-  const [counts, setCounts] = useState({ words: wordCount(splitFrontmatter(file.content).body), selected: 0 });
-  const [timer, setTimer] = useState(null); // { endAt, startWords }
-  const [timerAnchor, setTimerAnchor] = useState(null);
-  const [now, setNow] = useState(Date.now());
+  const [counts, setCounts] = useState(() => ({ words: wordCount(splitFrontmatter(file.content).body), selected: 0 }));
   const [activeComment, setActiveComment] = useState(null);
 
   const frontRef = useRef(splitFrontmatter(file.content).frontmatter);
@@ -48,7 +59,8 @@ export default function DocView(props) {
   const origRef = useRef({ body: null, doc: null }); // last text on disk, and what it parsed into
   const sessionSnap = useRef({ taken: false, at: Date.now(), original: file.content });
   const latest = useRef({});
-  latest.current = { index, path, draft, files, settings, openLinkTarget, navigate, focus };
+  latest.current = { index, path, draft, files, settings, openLinkTarget, navigate, focus, addSessionWords };
+  const wordsRef = useRef(null); // last known word count, for session deltas
 
   useEffect(() => { setAssetContext({ note: path, attachments: vault.attachments }); }, [path, vault.attachments]);
 
@@ -80,7 +92,10 @@ export default function DocView(props) {
     if (!orig.body || !orig.body.trim()) body = body.trim() ? body.replace(/\s+$/, '') + '\n' : '';
     return frontRef.current + body;
   }, []);
-  const markLoaded = (ed, body) => { detectListIndent(body); origRef.current = { body, doc: ed.state.doc }; };
+  const markLoaded = (ed, body) => {
+    detectListIndent(body); origRef.current = { body, doc: ed.state.doc };
+    wordsRef.current = docWords(ed.state.doc); // loads aren't session writing
+  };
 
   const doSave = useCallback(async (ed) => {
     clearTimeout(saveTimer.current);
@@ -96,7 +111,7 @@ export default function DocView(props) {
     setSaveState('saving');
     try {
       if (d) {
-        await window.api.drafts.write(p, d, full);
+        await window.api.drafts.write(p, d, full, vault.root);
         setDrafts((list) => list?.map((x) => (x.name === d ? { ...x, content: full, mtime: Date.now() } : x)));
       } else {
         // history: keep the pre-session text once, then periodic checkpoints
@@ -109,7 +124,7 @@ export default function DocView(props) {
           snap.at = Date.now();
           await window.api.history.add(p, { content: full, auto: true, name: '' });
         }
-        const rec = await window.api.file.write(p, full);
+        const rec = await window.api.file.write(p, full, vault.root);
         onLocalWrite({ ...rec, content: full });
       }
       setSaveState('saved');
@@ -153,12 +168,16 @@ export default function DocView(props) {
       setSaveState('dirty');
       clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => doSave(ed), 600);
-      setCounts((c) => ({ ...c, words: wordCount(ed.state.doc.textBetween(0, ed.state.doc.content.size, '\n', ' ')) }));
+      const w = docWords(ed.state.doc);
+      if (wordsRef.current != null && latest.current.focus && w !== wordsRef.current) latest.current.addSessionWords?.(w - wordsRef.current);
+      wordsRef.current = w;
+      setCounts((c) => (c.words === w ? c : { ...c, words: w })); // no re-render while the count is unchanged
     },
     onSelectionUpdate: ({ editor: ed }) => {
       keepCaretCentered(ed);
       const { from, to } = ed.state.selection;
-      setCounts((c) => ({ ...c, selected: from === to ? 0 : wordCount(ed.state.doc.textBetween(from, to, ' ', ' ')) }));
+      const sel = from === to ? 0 : wordCount(ed.state.doc.textBetween(from, to, ' ', ' '));
+      setCounts((c) => (c.selected === sel ? c : { ...c, selected: sel }));
       const hit = ed.view.domAtPos(from)?.node?.parentElement?.closest?.('[data-comment]');
       if (hit) setActiveComment(hit.dataset.comment);
     },
@@ -200,7 +219,7 @@ export default function DocView(props) {
     dirty.current = false;
     editor.commands.setContent(body, false);
     markLoaded(editor, body);
-    setCounts({ words: wordCount(editor.state.doc.textBetween(0, editor.state.doc.content.size, '\n', ' ')), selected: 0 });
+    setCounts({ words: docWords(editor.state.doc), selected: 0 });
     if (route.heading) setTimeout(() => scrollToHeading(route.heading), 50);
     else if (route.fresh) document.querySelector('.inline-title')?.focus();
     void key;
@@ -222,7 +241,9 @@ export default function DocView(props) {
   }, [file.content]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // re-decorate links when the vault changes
-  useEffect(() => { if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(obsidianKey, true)); }, [index, editor]);
+  // re-style links only when the set of notes changes (not on every save)
+  const notePaths = useMemo(() => files.map((f) => f.path).join('\n'), [files]);
+  useEffect(() => { if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(obsidianKey, true)); }, [notePaths, editor]); // eslint-disable-line react-hooks/exhaustive-deps
   // comment anchors
   useEffect(() => { if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(commentKey, { comments: meta.comments || [], active: activeComment })); }, [meta.comments, activeComment, editor]);
   useEffect(() => { if (editor) editor.view.dom.setAttribute('spellcheck', settings.spellcheck ? 'true' : 'false'); }, [settings.spellcheck, editor]);
@@ -277,7 +298,7 @@ export default function DocView(props) {
     markLoaded(editor, body);
     dirty.current = false;
     lastSaved.current = content;
-    const rec = await window.api.file.write(path, content);
+    const rec = await window.api.file.write(path, content, vault.root);
     onLocalWrite({ ...rec, content });
     loadHistory();
     toast(`Restored ${label}`);
@@ -298,7 +319,7 @@ export default function DocView(props) {
     if (editor && draft === name) await doSave(editor);
     const content = draft === name ? lastSaved.current : d.content;
     await window.api.history.add(path, { content: file.content, auto: true, name: `Before merging “${name}”` });
-    const rec = await window.api.file.write(path, content);
+    const rec = await window.api.file.write(path, content, vault.root);
     onLocalWrite({ ...rec, content });
     navigate({ ...route, draft: undefined }, { replace: true });
     toast(`Now using “${name}”`, 'info', { label: 'Delete the alternate', run: async () => { await window.api.drafts.remove(path, name); setDrafts(await window.api.drafts.list(path)); } });
@@ -322,42 +343,40 @@ export default function DocView(props) {
       if (editor) { editor.commands.setContent(body, false); markLoaded(editor, body); dirty.current = false; }
       if (text !== lastSaved.current) {
         lastSaved.current = text;
-        if (draft) await window.api.drafts.write(path, draft, text);
-        else { const rec = await window.api.file.write(path, text); onLocalWrite({ ...rec, content: text }); }
+        if (draft) await window.api.drafts.write(path, draft, text, vault.root);
+        else { const rec = await window.api.file.write(path, text, vault.root); onLocalWrite({ ...rec, content: text }); }
       }
       setSource(null);
     }
   }, [source, editor, doSave, draft, path, onLocalWrite]);
   const sourceTimer = useRef(null);
+  const pendingSource = useRef(null); // source-mode text typed but not yet written
   const onSourceChange = (text) => {
     setSource(text);
+    pendingSource.current = text;
     clearTimeout(sourceTimer.current);
     sourceTimer.current = setTimeout(async () => {
+      pendingSource.current = null;
       lastSaved.current = text;
-      if (latest.current.draft) await window.api.drafts.write(path, latest.current.draft, text);
-      else { const rec = await window.api.file.write(path, text); onLocalWrite({ ...rec, content: text }); }
+      if (latest.current.draft) await window.api.drafts.write(path, latest.current.draft, text, vault.root);
+      else { const rec = await window.api.file.write(path, text, vault.root); onLocalWrite({ ...rec, content: text }); }
     }, 600);
   };
-
-  // ---------- timer ----------
-  useEffect(() => {
-    if (!timer) return undefined;
-    const id = setInterval(() => {
-      setNow(Date.now());
-      if (Date.now() >= timer.endAt) {
-        const written = Math.max(0, counts.words - timer.startWords);
-        toast(`Sprint finished. You wrote ${written} ${written === 1 ? 'word' : 'words'}.`);
-        try { new Notification('Writing sprint finished', { body: `${written} words in ${file.name}` }); } catch { /* ignore */ }
-        setTimer(null);
-      }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [timer, counts.words, file.name]);
 
   // ---------- commands for the palette / menu ----------
   const openPanel = (view) => setPanel({ open: true, view });
   const addComment = () => openPanel('comments');
   docApi.current = {
+    // write anything pending right now (before switching vaults, renaming or trashing this note)
+    flush: async () => {
+      if (pendingSource.current != null) {
+        const text = pendingSource.current; pendingSource.current = null; clearTimeout(sourceTimer.current);
+        lastSaved.current = text;
+        if (latest.current.draft) await window.api.drafts.write(path, latest.current.draft, text, vault.root);
+        else { const rec = await window.api.file.write(path, text, vault.root); onLocalWrite({ ...rec, content: text }); }
+      }
+      if (editor && !editor.isDestroyed) await doSave(editor);
+    },
     handle: (id) => {
       if (id === 'toggle-panel') { setPanel((p) => ({ ...p, open: !p.open })); return true; }
       if (id === 'source') { toggleSource(); return true; }
@@ -373,13 +392,12 @@ export default function DocView(props) {
       { id: 'd-insights', label: 'Show writing insights', run: () => openPanel('insights') },
       { id: 'd-history', label: 'Show version history', run: () => openPanel('history') },
       { id: 'd-links', label: 'Show backlinks', run: () => openPanel('links') },
-      { id: 'd-graph', label: 'Show local graph', run: () => openPanel('graph') },
       { id: 'd-comment', label: 'Comment on selection', hint: '⌘⌥M', run: addComment },
       { id: 'd-export-pdf', label: 'Export as PDF', run: () => openPanel('export') },
       { id: 'd-draft', label: 'Create an alternate version', run: () => createDraft() },
       { id: 'd-alternates', label: 'Show alternate versions', run: () => openPanel('alternates') },
       { id: 'd-format', label: 'Show text settings', run: () => openPanel('format') },
-      { id: 'd-timer', label: 'Start a writing sprint', run: () => setTimerAnchor(document.querySelector('.timer-anchor') || document.body) },
+      { id: 'd-sprint', label: 'Start a writing sprint (focus mode)', run: () => toggleFocus(true) },
       { id: 'd-reveal', label: 'Reveal in Finder', run: () => window.api.shell.reveal(path) },
       { id: 'd-obsidian', label: 'Open in Obsidian', run: () => window.api.shell.openInObsidian(path) },
       { id: 'd-panel', label: panel.open ? 'Hide side panel' : 'Show side panel', hint: '⌘⌥\\', run: () => setPanel((p) => ({ ...p, open: !p.open })) },
@@ -420,8 +438,6 @@ export default function DocView(props) {
     if (to !== path) navigate({ ...route, path: to, fresh: undefined }, { replace: true });
   };
 
-  const timerLeft = timer ? Math.max(0, timer.endAt - now) : 0;
-  const fmtTimer = (ms) => { const s = Math.ceil(ms / 1000); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const ss = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`; };
 
   const editorStyle = {
     '--doc-font': fontStack(prefs.font),
@@ -440,7 +456,7 @@ export default function DocView(props) {
   return (
     <div className="docview">
       <section className="doc-main">
-        <header className="topbar">
+        {!focus && <header className="topbar">
           <div className="drag-strip" />
           <div className="topbar-left">
             {sidebarToggle}
@@ -460,16 +476,11 @@ export default function DocView(props) {
           <div className="topbar-right">
             <span className={`save-state is-${saveState}`} title={saveState === 'saved' ? 'Saved to disk' : saveLabel}><span className="save-state-dot" />{saveState !== 'saved' && saveLabel}</span>
             <button className="wordcount" title={`${Math.max(1, Math.round(counts.words / 238))} min read · click for writing stats`} onClick={() => openPanel('insights')}>{wordsLabel}</button>
-            {timer ? (
-              <button className="timer-pill" onClick={() => setTimer(null)} title="Stop sprint"><Square size={9} fill="currentColor" />{fmtTimer(timerLeft)}</button>
-            ) : (
-              <IconButton className="timer-anchor" label="Writing sprint" onClick={(e) => setTimerAnchor(e.currentTarget)}><Hourglass size={15} strokeWidth={1.6} /></IconButton>
-            )}
-            <IconButton label={source == null ? 'Markdown source (⌘E)' : 'Formatted text (⌘E)'} active={source != null} onClick={toggleSource}><Code2 size={15} strokeWidth={1.6} /></IconButton>
-            <IconButton label={focus ? 'Leave focus mode (Esc)' : 'Focus mode (⌘⇧F)'} active={focus} onClick={() => toggleFocus()}>{focus ? <Minimize2 size={15} strokeWidth={1.6} /> : <Maximize2 size={15} strokeWidth={1.6} />}</IconButton>
-            {!focus && <IconButton label={panel.open ? 'Hide side panel (⌘⌥\\)' : 'Show side panel (⌘⌥\\)'} active={panel.open} onClick={() => setPanel((p) => ({ ...p, open: !p.open }))}><PanelRight size={15} strokeWidth={1.6} /></IconButton>}
+            {source != null && <button className="link-btn" onClick={toggleSource} title="⌘E">Back to formatted text</button>}
+            <IconButton label="Focus mode (⌘⇧F)" onClick={() => toggleFocus(true)}><Maximize2 size={15} strokeWidth={1.6} /></IconButton>
+            <IconButton label={panel.open ? 'Hide side panel (⌘⌥\\)' : 'Show side panel (⌘⌥\\)'} active={panel.open} onClick={() => setPanel((p) => ({ ...p, open: !p.open }))}><PanelRight size={15} strokeWidth={1.6} /></IconButton>
           </div>
-        </header>
+        </header>}
         {/* tippy moves the bubble's node out of this host, so it must never be a sibling React inserts before */}
         <div className="bubble-host">{source == null && <FormatBar editor={editor} files={files} onComment={addComment} linkAnchor={linkAnchor} setLinkAnchor={setLinkAnchor} />}</div>
 
@@ -496,11 +507,9 @@ export default function DocView(props) {
             )}
           </div>
         </div>
-        {focus && (
-          <div className="focus-status" aria-live="off">
-            <span>{wordsLabel}</span>
-            {timer && <button className="timer-pill" onClick={() => setTimer(null)} title="Stop sprint"><Square size={9} fill="currentColor" />{fmtTimer(timerLeft)}</button>}
-          </div>
+        {focus && session && (
+          <FocusChrome session={session} setGoal={setFocusGoal} fileName={draft ? `${file.name} · ${draft}` : file.name} words={counts.words}
+            settings={settings} updateSettings={updateSettings} toggleFocus={toggleFocus} />
         )}
 
       </section>
@@ -515,26 +524,6 @@ export default function DocView(props) {
       )}
       <SuggestMenu />
       {hover && <HoverPreview onKeep={() => clearTimeout(hoverHideTimer)} hover={hover} index={index} from={path} onOpen={(t) => { setHover(null); openLinkTarget(t, path); }} onClose={() => setHover(null)} />}
-      {timerAnchor && <TimerPopover anchor={timerAnchor} onClose={() => setTimerAnchor(null)} onStart={(ms) => { setTimer({ endAt: Date.now() + ms, startWords: counts.words }); setNow(Date.now()); setTimerAnchor(null); }} />}
     </div>
-  );
-}
-
-function TimerPopover({ anchor, onClose, onStart }) {
-  const [h, setH] = useState('');
-  const [m, setM] = useState('25');
-  const ms = ((Number(h) || 0) * 60 + (Number(m) || 0)) * 60000;
-  return (
-    <Floating anchor={anchor} onClose={onClose} placement="bottom-end" className="popover timer-pop">
-      <form onSubmit={(e) => { e.preventDefault(); if (ms > 0) onStart(ms); }} className="timer-form">
-        <input className="input input-sm" inputMode="numeric" placeholder="hours" value={h} onChange={(e) => setH(e.target.value.replace(/\D/g, ''))} aria-label="Hours" />
-        <span className="timer-colon">:</span>
-        <input className="input input-sm" inputMode="numeric" placeholder="minutes" value={m} onChange={(e) => setM(e.target.value.replace(/\D/g, ''))} aria-label="Minutes" autoFocus />
-        <button className="btn btn-light btn-sm" type="submit" disabled={ms <= 0}>Start</button>
-      </form>
-      <div className="timer-presets">
-        {[10, 25, 45, 60].map((n) => <button key={n} className="chip" onClick={() => onStart(n * 60000)}>{n} min</button>)}
-      </div>
-    </Floating>
   );
 }

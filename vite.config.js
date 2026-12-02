@@ -8,5 +8,5 @@ const devCsp = { name: 'dev-csp', apply: 'serve', transformIndexHtml: (html) => 
 export default defineConfig({
   base: './',
   plugins: [react(), devCsp],
-  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 2000 },
+  build: { sourcemap: false,  outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 2000 },
 });

@@ -2,6 +2,7 @@ import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { THEMES, EDITOR_FONTS, resolveTheme } from '../lib/themes.js';
 import { Toggle } from './ui.jsx';
+import { FOCUS_STYLES } from './FocusChrome.jsx';
 
 export default function Settings({ settings, updateSettings, vault, files, recentVaults, onSwitchVault, onOpenVaultPath }) {
   const Select = ({ value, onChange, children, style }) => (
@@ -71,13 +72,18 @@ export default function Settings({ settings, updateSettings, vault, files, recen
         <section className="set-section">
           <h2 className="set-title">Focus mode (⌘⇧F)</h2>
           <div className="set-card">
+            <Row label="Backdrop" sub="Page puts your text on a sheet like Word. Dark room is soft text on black in any theme.">
+              <div className="segmented set-control">
+                {FOCUS_STYLES.map((f) => <button key={f.id} className={(settings.focusStyle || 'page') === f.id ? 'is-on' : ''} onClick={() => updateSettings({ focusStyle: f.id })}>{f.label}</button>)}
+              </div>
+            </Row>
             <Row label="Go full screen" sub="Like Word’s focus view. Leaving focus mode restores the window.">
               <Toggle checked={settings.focusFullscreen} onChange={(v) => updateSettings({ focusFullscreen: v })} label="Full screen in focus mode" />
             </Row>
-            <Row label="Dim other paragraphs" sub="Only the paragraph you are writing stays at full strength.">
+            <Row label="Dim other paragraphs" sub="Only the paragraph you are writing stays at full strength. Also in the focus bar.">
               <Toggle checked={settings.dimParagraphs} onChange={(v) => updateSettings({ dimParagraphs: v })} label="Dim other paragraphs" />
             </Row>
-            <Row label="Typewriter scrolling" sub="Keeps the line you are typing at the same height on screen.">
+            <Row label="Typewriter scrolling" sub="Keeps the line you are typing at the same height on screen. Also in the focus bar.">
               <Toggle checked={settings.typewriter} onChange={(v) => updateSettings({ typewriter: v })} label="Typewriter scrolling" />
             </Row>
           </div>

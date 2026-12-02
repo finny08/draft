@@ -16,7 +16,7 @@ export default function FormatBar({ editor, files, onComment, linkAnchor, setLin
   );
   return (
     <>
-      <BubbleMenu editor={editor} tippyOptions={{ duration: 120, placement: 'top', maxWidth: 'none' }}
+      <BubbleMenu editor={editor} tippyOptions={{ duration: 120, placement: 'top', maxWidth: 'none', offset: [0, 10] }}
         shouldShow={({ state, from, to }) => from !== to && !state.selection.node && state.doc.textBetween(from, to, ' ').trim().length > 0}>
         <div className="bubble" role="toolbar" aria-label="Format selection">
           <B label="Heading 1 (⌘⌥1)" className="tb-text" active={is('heading', { level: 1 })} onClick={run((c) => c.toggleHeading({ level: 1 }))}>H1</B>

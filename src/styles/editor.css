@@ -23,9 +23,9 @@
 .prose.indent-paras p + p { text-indent: 1.5em; margin-top: -1em; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-weight: 600; line-height: 1.25; margin: 1.7em 0 .6em; letter-spacing: -0.01em; }
 .prose > :first-child { margin-top: 0; }
-.prose h1 { font-size: 1.7em; }
-.prose h2 { font-size: 1.38em; }
-.prose h3 { font-size: 1.16em; }
+.prose h1 { font-size: 1.45em; }
+.prose h2 { font-size: 1.25em; }
+.prose h3 { font-size: 1.1em; }
 .prose h4 { font-size: 1.06em; }
 .prose h5 { font-size: 1em; }
 .prose h6 { font-size: .88em; color: var(--content-secondary); }
@@ -74,12 +74,13 @@
 .tag-pill { color: var(--brand-blue); background: color-mix(in srgb, var(--brand-blue) 11%, transparent); border-radius: 999px; padding: .08em .5em; font-size: .8em; font-family: var(--font-ui); font-weight: 500; white-space: nowrap; }
 .md-comment { color: var(--content-tertiary); background: repeating-linear-gradient(-45deg, transparent 0 4px, color-mix(in srgb, var(--content-tertiary) 10%, transparent) 4px 5px); border-radius: 3px; }
 
-.callout { border-left: 0 !important; border-radius: var(--r-md); padding: .8em 1em .8em 1.1em !important; color: var(--content-primary) !important; background: color-mix(in srgb, var(--callout, var(--brand-blue)) 11%, transparent); box-shadow: inset 3px 0 0 var(--callout, var(--brand-blue)); }
+.callout { --callout: var(--text3); border-left: 0 !important; border-radius: var(--r-md); padding: .8em 1em .8em 1.1em !important; color: var(--content-primary) !important; background: color-mix(in srgb, var(--callout, var(--brand-blue)) 11%, transparent); box-shadow: inset 3px 0 0 var(--callout, var(--brand-blue)); }
 .callout-marker { display: inline-flex; align-items: center; font-size: 0; vertical-align: baseline; }
 .callout-marker::before { content: attr(data-callout); font-family: var(--font-ui); font-size: calc(var(--doc-size) * .72); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--callout, var(--brand-blue)); margin-right: .6em; }
 .callout-marker-active { font-size: .8em; font-family: var(--font-mono); color: var(--content-tertiary); }
 .callout-marker-active::before { display: none; }
 .callout-title { font-weight: 700; }
+.callout-note, .callout-info, .callout-abstract, .callout-summary, .callout-todo { --callout: #5b7fa8; }
 .callout-tip, .callout-success, .callout-check, .callout-done { --callout: #3f9a63; }
 .callout-warning, .callout-caution, .callout-attention { --callout: #f09236; }
 .callout-danger, .callout-error, .callout-bug, .callout-failure { --callout: #e5484d; }
@@ -93,6 +94,7 @@
 .comment-hl-active { background: color-mix(in srgb, #f6d860 50%, transparent); }
 
 /* selection format bar */
+:root[data-mode="dark"] .bubble { background: var(--active); }
 .bubble { display: flex; align-items: center; gap: 1px; padding: 3px; background: var(--raised); border: 1px solid var(--line2); border-radius: 9px; box-shadow: var(--shadow-pop); }
 .tb-btn { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--text2); transition: background .1s; }
 .tb-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
@@ -101,15 +103,66 @@
 .tb-text { width: auto; padding: 0 7px; font-size: 12px; font-weight: 600; }
 .tb-sep { width: 1px; height: 16px; background: var(--line); margin: 0 3px; flex: none; }
 
-/* focus mode: just the words */
-.is-focus .topbar { opacity: 0; }
-.is-focus .topbar:hover, .is-focus .topbar:focus-within { opacity: 1; }
-.is-focus .doc-scroll { padding-top: 14vh; }
-.focus-status { position: absolute; right: 18px; bottom: 14px; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text3); font-variant-numeric: tabular-nums; transition: opacity .4s; pointer-events: none; }
-.focus-status .timer-pill { pointer-events: auto; }
-.is-typing .focus-status { opacity: 0; }
-.is-typing .topbar { opacity: 0 !important; }
+/* ---------- focus mode ---------- */
 .is-typing { cursor: none; }
+.is-focus .doc-scroll { padding-top: 16vh; }
+.is-focus .doc-scroll::-webkit-scrollbar { width: 0; }
+.is-focus .doc-page { animation: focus-in .5s var(--ease); }
+@keyframes focus-in { from { opacity: .35; transform: translateY(8px); } }
+
+/* Page: the text on a sheet over a quieter backdrop, like Word's focus view */
+.app[data-focus-style="page"] .main { background: color-mix(in srgb, var(--side) 82%, var(--text) 4%); }
+.app[data-focus-style="page"] .doc-scroll { padding: 7vh 48px 24vh; }
+.app[data-focus-style="page"] .doc-page { background: var(--bg); max-width: calc(var(--measure, 680px) + 200px); min-height: 93vh; padding: 88px 100px 140px; border-radius: 4px; box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgb(0 0 0 / 7%); }
+:root[data-mode="dark"] .app[data-focus-style="page"] .main { background: color-mix(in srgb, var(--side) 45%, #000); }
+:root[data-mode="dark"] .app[data-focus-style="page"] .doc-page { background: color-mix(in srgb, var(--bg) 94%, var(--text) 3%); box-shadow: 0 0 0 1px color-mix(in srgb, var(--line2) 70%, transparent), 0 16px 48px rgb(0 0 0 / 55%); }
+
+/* Dark room: soft text on black, whatever the theme */
+.app[data-focus-style="dark"] {
+  --bg: #050505; --side: #000; --raised: #151515; --hover: #1b1b1b; --active: #232323;
+  --text: #cdcdc8; --text2: #93938e; --text3: #5d5d59; --line: #1c1c1c; --line2: #2f2f2f;
+  --accent: #9db7f5; --selection: #26324f; --mark: #4f4620; color-scheme: dark;
+}
+
+/* the bar that appears at the top edge */
+.focus-top { position: fixed; top: 0; left: 0; right: 0; height: 76px; z-index: 30; display: flex; justify-content: center; align-items: flex-start; padding-top: 14px; }
+.fbar { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 5px 0 14px; background: var(--raised); border: 1px solid var(--line2); border-radius: 12px; box-shadow: var(--shadow-pop); font-size: 12.5px; color: var(--text2); white-space: nowrap;
+  opacity: 0; transform: translateY(-10px); pointer-events: none; transition: opacity .22s, transform .22s var(--ease); }
+.focus-top:hover .fbar, .focus-top:focus-within .fbar, .focus-top.is-peek .fbar { opacity: 1; transform: none; pointer-events: auto; }
+.is-typing .focus-top:not(:focus-within) .fbar { opacity: 0; pointer-events: none; transform: translateY(-10px); }
+.fbar-title { max-width: 240px; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 500; padding-right: 4px; }
+.fbar-sep { width: 1px; height: 16px; background: var(--line2); margin: 0 7px; flex: none; }
+.fbar-stat { font-variant-numeric: tabular-nums; padding: 0 5px; color: var(--text2); }
+.fbar-goal { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; margin-left: 2px; border-radius: 8px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.fbar-goal:hover { background: var(--hover); color: var(--text); }
+.fbar-goal.has-goal { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.fbar-goal.is-done { color: #3f9a63; background: color-mix(in srgb, #3f9a63 12%, transparent); }
+.fbar-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--text3); }
+.fbar-btn:hover { background: var(--hover); color: var(--text); }
+.fbar-btn.is-on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.fbar-seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--hover); margin: 0 3px; }
+.fbar-seg button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12px; color: var(--text3); }
+.fbar-seg button:hover { color: var(--text); }
+.fbar-seg button.is-on { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
+.fbar-exit { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border-radius: 8px; color: var(--text3); font-size: 11.5px; }
+.fbar-exit:hover { background: var(--hover); color: var(--text); }
+
+/* goal progress: a hairline along the bottom edge */
+.focus-progress { position: fixed; left: 0; right: 0; bottom: 0; height: 3px; z-index: 20; background: color-mix(in srgb, var(--text) 5%, transparent); pointer-events: none; }
+.focus-progress span { display: block; height: 100%; background: var(--accent); opacity: .8; transform-origin: left center; transition: transform .8s var(--ease); }
+.focus-progress.is-done span { background: #3f9a63; }
+
+.focus-corner { position: fixed; right: 22px; bottom: 16px; z-index: 20; display: flex; gap: 12px; font-size: 12px; color: var(--text3); font-variant-numeric: tabular-nums; transition: opacity .5s; pointer-events: none; }
+.focus-corner-delta { color: var(--accent); }
+.is-typing .focus-corner { opacity: 0; }
+
+.goal-pop { padding: 12px 12px 8px; width: 310px; }
+.goal-label { font-size: 11.5px; font-weight: 600; color: var(--text3); margin: 0 0 7px; }
+.goal-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+.goal-row form { display: contents; }
+.goal-custom { width: 70px; height: 24px; border-radius: 999px; font-size: 12px; }
+.chip.is-on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: transparent; }
+.goal-clear { margin: 0 0 6px; }
 
 /* dim everything but the paragraph being written */
 .dim-mode .prose > * { transition: opacity .25s; opacity: .32; }
@@ -122,6 +175,11 @@
 .prose li > ul, .prose li > ol { margin: .15em 0 0; }
 
 /* typewriter scrolling: room above and below so any line can sit mid-screen */
-.doc-scroll.is-typewriter { padding-top: 42vh; padding-bottom: 58vh; }
+.app .doc-scroll.is-typewriter { padding-top: 42vh; padding-bottom: 58vh; }
 
 .bubble-host { display: contents; }
+
+/* task lists: tight rows; plain items in a mixed list get a bullet instead of a box */
+.prose ul[data-type="taskList"] li > div > p { margin: 0; }
+.prose ul[data-type="taskList"] li[data-plain="true"] > label { position: relative; visibility: hidden; }
+.prose ul[data-type="taskList"] li[data-plain="true"] > label::before { content: ''; visibility: visible; position: absolute; left: .34em; top: .36em; width: .3em; height: .3em; border-radius: 50%; background: var(--text2); }

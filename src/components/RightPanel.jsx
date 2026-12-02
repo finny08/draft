@@ -1,31 +1,27 @@
-import React from 'react';
-import { Type, ListTree, Replace, SpellCheck, BarChart3, History, MessageSquare, Link2, Waypoints, Braces, Share, GitBranch, MoreHorizontal, X } from 'lucide-react';
+import React, { Suspense, lazy } from 'react';
+import { Type, ListTree, Replace, BarChart3, History, MessageSquare, Link2, Braces, Share, GitBranch, MoreHorizontal, X } from 'lucide-react';
 import { IconButton, useMenu } from './ui.jsx';
 import FormatPanel from './panels/FormatPanel.jsx';
 import OutlinePanel from './panels/OutlinePanel.jsx';
-import FindPanel from './panels/FindPanel.jsx';
-import SpellPanel from './panels/SpellPanel.jsx';
-import InsightsPanel from './panels/InsightsPanel.jsx';
-import HistoryPanel from './panels/HistoryPanel.jsx';
-import CommentsPanel from './panels/CommentsPanel.jsx';
+const FindPanel = lazy(() => import('./panels/FindPanel.jsx'));
+const InsightsPanel = lazy(() => import('./panels/InsightsPanel.jsx'));
+const HistoryPanel = lazy(() => import('./panels/HistoryPanel.jsx'));
+const CommentsPanel = lazy(() => import('./panels/CommentsPanel.jsx'));
 import LinksPanel from './panels/LinksPanel.jsx';
-import GraphPanel from './panels/GraphPanel.jsx';
-import PropertiesPanel from './panels/PropertiesPanel.jsx';
-import ExportPanel from './panels/ExportPanel.jsx';
-import AlternatesPanel from './panels/AlternatesPanel.jsx';
+const PropertiesPanel = lazy(() => import('./panels/PropertiesPanel.jsx'));
+const ExportPanel = lazy(() => import('./panels/ExportPanel.jsx'));
+const AlternatesPanel = lazy(() => import('./panels/AlternatesPanel.jsx'));
 
 // Tabs that are always one click away; the rest sit behind "More".
 export const PANELS = [
   { id: 'outline', label: 'Outline', icon: ListTree, C: OutlinePanel, tab: true },
   { id: 'links', label: 'Links', icon: Link2, C: LinksPanel, tab: true },
-  { id: 'comments', label: 'Comments', icon: MessageSquare, C: CommentsPanel, tab: true },
   { id: 'history', label: 'Version history', icon: History, C: HistoryPanel, tab: true },
-  { id: 'alternates', label: 'Alternate versions', icon: GitBranch, C: AlternatesPanel, tab: true },
-  { id: 'insights', label: 'Writing stats', icon: BarChart3, C: InsightsPanel, tab: true },
   { id: 'format', label: 'Text', icon: Type, C: FormatPanel, tab: true },
+  { id: 'comments', label: 'Comments', icon: MessageSquare, C: CommentsPanel },
+  { id: 'alternates', label: 'Alternate versions', icon: GitBranch, C: AlternatesPanel },
+  { id: 'insights', label: 'Writing stats', icon: BarChart3, C: InsightsPanel },
   { id: 'find', label: 'Find and replace', icon: Replace, C: FindPanel },
-  { id: 'spell', label: 'Spelling', icon: SpellCheck, C: SpellPanel },
-  { id: 'graph', label: 'Local graph', icon: Waypoints, C: GraphPanel },
   { id: 'properties', label: 'Properties', icon: Braces, C: PropertiesPanel },
   { id: 'export', label: 'Export', icon: Share, C: ExportPanel },
 ];
@@ -54,7 +50,7 @@ export default function RightPanel(props) {
             {badge(p.id) && def.id !== p.id ? <span className="rpanel-badge">{badge(p.id)}</span> : null}
           </IconButton>
         ))}
-        <IconButton label="More tools" active={!def.tab} onClick={(e) => menu.open(e, more.map((p) => ({ label: p.label, icon: p.icon, checked: def.id === p.id, hint: p.id === 'find' ? '⌘F' : undefined, run: () => pick(p.id) })), 'bottom-end')}>
+        <IconButton label="More tools" active={!def.tab} onClick={(e) => menu.open(e, more.map((p) => ({ label: badge(p.id) ? `${p.label} (${badge(p.id)})` : p.label, icon: p.icon, checked: def.id === p.id, hint: p.id === 'find' ? '⌘F' : undefined, run: () => pick(p.id) })), 'bottom-end')}>
           <MoreHorizontal size={15} strokeWidth={1.6} />
         </IconButton>
         <span className="flex" />
@@ -62,7 +58,7 @@ export default function RightPanel(props) {
       </div>
       <h2 className="rpanel-title">{def.label}</h2>
       <div className="rpanel-body">
-        <def.C {...props} />
+        <Suspense fallback={null}><def.C {...props} /></Suspense>
       </div>
       {menu.node}
     </aside>

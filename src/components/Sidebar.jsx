@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PanelLeft, SquarePen, Search, House, ChevronRight, ChevronsUpDown, Folder, FolderOpen, Plus, FolderPlus,
-  Pencil, Copy, FolderInput, Eye, ExternalLink, Trash2, FilePlus, Settings as Cog, Sun, Moon, Keyboard, Clock,
+  Pencil, Copy, FolderInput, Eye, ExternalLink, Trash2, FilePlus, Settings as Cog, Sun, Moon, Keyboard,
 } from 'lucide-react';
 import { useMenu, ConfirmModal, IconButton } from './ui.jsx';
 import { relTime } from '../lib/vault.js';
@@ -11,7 +11,7 @@ const store = (key, fallback) => { try { return JSON.parse(localStorage.getItem(
 export default function Sidebar(props) {
   const {
     files, vault, route, navigate, openDoc, createDoc, createFolder, renamePath, trashPath, duplicatePath, moveToFolder, moveTo,
-    recentPaths, recentVaults, currentPath, onToggle, openPalette, onOpenVaultPath, onChooseVault, onCreateVault, openShortcuts, cycleTheme,
+    recentPaths, recentVaults, currentPath, renameFolder, onToggle, openPalette, onOpenVaultPath, onChooseVault, onCreateVault, openShortcuts, cycleTheme,
   } = props;
   const menu = useMenu();
   const [confirm, setConfirm] = useState(null);
@@ -22,10 +22,9 @@ export default function Sidebar(props) {
   useEffect(() => localStorage.setItem('draft.showRecent', JSON.stringify(showRecent)), [showRecent]);
   useEffect(() => localStorage.setItem('draft.showFiles', JSON.stringify(showFiles)), [showFiles]);
 
-  // expanded folders are remembered per vault
+  // expanded folders are remembered per vault (the sidebar remounts when the vault changes)
   const openKey = `draft.open:${vault.root}`;
   const [open, setOpen] = useState(() => new Set(store(openKey, [])));
-  useEffect(() => { setOpen(new Set(store(openKey, []))); }, [openKey]);
   useEffect(() => { localStorage.setItem(openKey, JSON.stringify([...open])); }, [open, openKey]);
   // reveal the open note in the tree
   useEffect(() => {
@@ -67,6 +66,7 @@ export default function Sidebar(props) {
   const folderMenu = (e, d) => menu.open(e, [
     { label: 'New note here', icon: FilePlus, run: () => { setOpen((s) => new Set([...s, d])); createDoc({ folder: d }); } },
     { label: 'New folder here', icon: FolderPlus, run: () => { setOpen((s) => new Set([...s, d])); createFolder(d); } },
+    { label: 'Rename', icon: Pencil, run: () => setRenaming(`folder:${d}`) },
     { separator: true },
     { label: 'Reveal in Finder', icon: Eye, run: () => window.api.shell.reveal(d) },
     { separator: true },
@@ -106,11 +106,23 @@ export default function Sidebar(props) {
     <>
       {[...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).map((d) => (
         <div key={d.path} {...dropProps(d.path)}>
-          <button className={`sb-row${dropTarget === d.path ? ' is-drop' : ''}`} style={{ paddingLeft: 6 + depth * 12 }}
-            onClick={() => toggle(d.path)} onContextMenu={(e) => folderMenu(e, d.path)} aria-expanded={open.has(d.path)}>
-            <ChevronRight size={13} strokeWidth={1.8} className={`tree-chev${open.has(d.path) ? ' open' : ''}`} />
-            <span className="sb-row-name">{d.name}</span>
-          </button>
+          {renaming === `folder:${d.path}` ? (
+            <div className="sb-row is-current" style={{ paddingLeft: 6 + depth * 12 }}>
+              <ChevronRight size={13} strokeWidth={1.8} className={`tree-chev${open.has(d.path) ? ' open' : ''}`} />
+              <InlineRename initial={d.name} onDone={async (v) => {
+                setRenaming(null);
+                if (!v || v === d.name) return;
+                const to = await renameFolder(d.path, v);
+                if (to && to !== d.path) setOpen((s) => new Set([...s].map((p) => (p === d.path || p.startsWith(d.path + '/') ? to + p.slice(d.path.length) : p))));
+              }} />
+            </div>
+          ) : (
+            <button className={`sb-row${dropTarget === d.path ? ' is-drop' : ''}`} style={{ paddingLeft: 6 + depth * 12 }}
+              onClick={() => toggle(d.path)} onDoubleClick={() => setRenaming(`folder:${d.path}`)} onContextMenu={(e) => folderMenu(e, d.path)} aria-expanded={open.has(d.path)}>
+              <ChevronRight size={13} strokeWidth={1.8} className={`tree-chev${open.has(d.path) ? ' open' : ''}`} />
+              <span className="sb-row-name">{d.name}</span>
+            </button>
+          )}
           {open.has(d.path) && renderNode(d, depth + 1)}
         </div>
       ))}
@@ -130,7 +142,8 @@ export default function Sidebar(props) {
     </>
   );
 
-  const recent = recentPaths.slice(0, 6).map((p) => files.find((f) => f.path === p)).filter(Boolean);
+  // the open note is already highlighted in the tree, so Recent lists the others
+  const recent = recentPaths.filter((p) => p !== currentPath).slice(0, 6).map((p) => files.find((f) => f.path === p)).filter(Boolean);
   const newHere = () => createDoc({ folder: currentPath ? currentPath.split('/').slice(0, -1).join('/') : '' });
 
   return (
@@ -157,8 +170,7 @@ export default function Sidebar(props) {
           <>
             <div className="sb-head"><button className="sb-head-btn" onClick={() => setShowRecent(!showRecent)}>Recent</button></div>
             {showRecent && recent.map((f) => (
-              <button key={f.path} className={`sb-row${f.path === currentPath ? ' is-current' : ''}`} style={{ paddingLeft: 8 }} onClick={() => openDoc(f.path)} onContextMenu={(e) => fileMenu(e, f)} title={f.path}>
-                <Clock size={13} strokeWidth={1.6} />
+              <button key={f.path} className="sb-row" style={{ paddingLeft: 8 }} onClick={() => openDoc(f.path)} onContextMenu={(e) => fileMenu(e, f)} title={f.path}>
                 <span className="sb-row-name">{f.name}</span>
                 <span className="sb-row-meta">{relTime(f.mtime)}</span>
               </button>

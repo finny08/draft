@@ -103,27 +103,45 @@ async function fileRecord(rel, withContent = true) {
   };
 }
 
+// Walk the folder tree first (cheap), then read every note in parallel.
 async function scanVault() {
-  const files = []; const folders = []; const attachments = [];
+  const root = vaultRoot;
+  const md = []; const folders = []; const attachments = [];
   async function walk(dirRel) {
     let entries;
     try { entries = await fsp.readdir(abs(dirRel), { withFileTypes: true }); } catch { return; }
+    const subdirs = [];
     for (const e of entries) {
       if (e.name.startsWith('.') || IGNORE_DIRS.has(e.name)) continue;
       const rel = dirRel ? `${dirRel}/${e.name}` : e.name;
-      if (e.isDirectory()) { folders.push(rel); await walk(rel); }
-      else if (/\.md$/i.test(e.name)) files.push(await fileRecord(rel));
+      if (e.isDirectory()) { folders.push(rel); subdirs.push(rel); }
+      else if (/\.md$/i.test(e.name)) md.push(rel);
       else if (/\.(png|jpe?g|gif|webp|svg|avif)$/i.test(e.name)) attachments.push(rel);
     }
+    await Promise.all(subdirs.map(walk));
   }
   await walk('');
-  return { root: vaultRoot, name: path.basename(vaultRoot), files, folders, attachments };
+  const files = new Array(md.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < md.length) {
+      const i = next++;
+      try { files[i] = await fileRecord(md[i]); } catch { files[i] = null; } // vanished mid-scan
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(48, md.length) }, worker));
+  return { root, name: path.basename(root), files: files.filter(Boolean), folders, attachments };
 }
+
+// The last vault starts scanning the moment the app launches, in parallel with
+// the window loading; the renderer's first scan request picks up that result.
+let prefetchedScan = null;
 
 // ---------- watcher ----------
 function startWatcher() {
   stopWatcher();
   if (!vaultRoot) return;
+  const root = vaultRoot;
   const pending = new Set();
   let timer = null;
   try {
@@ -139,6 +157,7 @@ function startWatcher() {
   } catch (err) { console.error('watch failed', err); }
 
   async function flush() {
+    if (root !== vaultRoot) return; // the user switched vaults; these changes belong to the old one
     const batch = [...pending]; pending.clear();
     const events = []; let structural = false;
     for (const rel of batch) {
@@ -150,12 +169,15 @@ function startWatcher() {
       if (/\.md$/i.test(rel)) events.push({ type: 'upsert', file: await fileRecord(rel) });
       else structural = true;
     }
-    if (!win || win.isDestroyed()) return;
-    if (structural) win.webContents.send('vault:event', { type: 'rescan', data: await scanVault() });
-    else if (events.length) win.webContents.send('vault:event', { type: 'batch', events });
+    if (!win || win.isDestroyed() || root !== vaultRoot) return;
+    if (structural) win.webContents.send('vault:event', { type: 'rescan', root, data: await scanVault() });
+    else if (events.length) win.webContents.send('vault:event', { type: 'batch', root, events });
   }
 }
 function stopWatcher() { if (watcher) { watcher.close(); watcher = null; } }
+
+// A vault folder that has been moved, renamed or is on an unplugged drive.
+function isFolder(dir) { try { return fs.statSync(dir).isDirectory(); } catch { return false; } }
 
 // Rename a vault's old .quire folder to .draft so history and comments come along.
 async function migrateVaultMeta(root) {
@@ -165,7 +187,10 @@ async function migrateVaultMeta(root) {
 }
 
 async function openVault(dir) {
-  vaultRoot = path.resolve(dir);
+  const target = path.resolve(dir);
+  // never create a missing vault folder by accident (mkdir -p below would)
+  if (!isFolder(target)) throw new Error(`MISSING:${target}`);
+  vaultRoot = target;
   await migrateVaultMeta(vaultRoot);
   await fsp.mkdir(path.join(vaultRoot, META_DIR), { recursive: true });
   const cfg = readConfig();
@@ -198,7 +223,11 @@ function handle(channel, fn) {
   });
 }
 
-handle('config:get', async () => ({ ...readConfig(), platform: process.platform, documents: app.getPath('documents') }));
+handle('config:get', async () => {
+  const cfg = readConfig();
+  const missingVaults = (cfg.recentVaults || []).filter((p) => !isFolder(p));
+  return { ...cfg, missingVaults, platform: process.platform, documents: app.getPath('documents') };
+});
 handle('config:set', async (patch) => writeConfig(patch));
 
 handle('vault:choose', async () => {
@@ -209,16 +238,28 @@ handle('vault:choose', async () => {
 handle('vault:create', async (name) => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose where to create the vault', properties: ['openDirectory', 'createDirectory'], defaultPath: app.getPath('documents') });
   if (r.canceled || !r.filePaths[0]) return null;
-  const dir = path.join(r.filePaths[0], (name || 'Draft').replace(/[\\/:*?"<>|]/g, '-'));
+  // pick a fresh folder name so example notes never land inside an existing folder
+  const base = path.join(r.filePaths[0], (name || 'Draft').replace(/[\\/:*?"<>|]/g, '-'));
+  let dir = base; let n = 2;
+  while (await exists(dir)) dir = `${base} ${n++}`;
   await fsp.mkdir(dir, { recursive: true });
   await seedVault(dir);
   return openVault(dir);
 });
 handle('vault:open', async (dir) => openVault(dir));
-handle('vault:scan', async () => scanVault());
+handle('vault:scan', async () => {
+  if (prefetchedScan && prefetchedScan.root === vaultRoot) { const p = prefetchedScan.promise; prefetchedScan = null; return p; }
+  prefetchedScan = null;
+  return scanVault();
+});
 
 handle('file:read', async (rel) => fsp.readFile(abs(rel), 'utf8'));
-handle('file:write', async (rel, content) => { await atomicWrite(abs(rel), content); return fileRecord(rel, false); });
+// `root` (optional) is the vault the caller thinks is open. A save that was in
+// flight while the user switched vaults must not land in the new vault.
+function assertRoot(root) {
+  if (root && path.resolve(root) !== vaultRoot) throw new Error('That note belongs to a vault that is no longer open, so it was not saved here.');
+}
+handle('file:write', async (rel, content, root) => { assertRoot(root); await atomicWrite(abs(rel), content); return fileRecord(rel, false); });
 handle('file:create', async (rel, content = '') => {
   const target = await uniquePath(rel);
   await atomicWrite(abs(target), content);
@@ -226,7 +267,9 @@ handle('file:create', async (rel, content = '') => {
 });
 handle('file:rename', async (from, to) => {
   if (from === to) return to;
-  if (await exists(abs(to))) throw new Error(`“${to}” already exists.`);
+  // case-only renames ("chapter one" → "Chapter One") hit the same file on macOS
+  const caseOnly = from.toLowerCase() === to.toLowerCase();
+  if (!caseOnly && (await exists(abs(to)))) throw new Error(`“${to.replace(/\.md$/i, '')}” already exists.`);
   await fsp.mkdir(path.dirname(abs(to)), { recursive: true });
   await fsp.rename(abs(from), abs(to));
   // carry sidecar data along with the document
@@ -235,6 +278,18 @@ handle('file:rename', async (from, to) => {
     if (await exists(a)) { await fsp.mkdir(path.dirname(b), { recursive: true }); await fsp.rename(a, b); }
   }
   if (await exists(draftsDir(from))) { await fsp.mkdir(path.dirname(draftsDir(to)), { recursive: true }); await fsp.rename(draftsDir(from), draftsDir(to)); }
+  return to;
+});
+// Renaming a folder carries along the hidden history, comments and alternates of every note inside it.
+handle('folder:rename', async (from, to) => {
+  if (from === to) return to;
+  const caseOnly = from.toLowerCase() === to.toLowerCase();
+  if (!caseOnly && (await exists(abs(to)))) throw new Error(`A folder called “${to.split('/').pop()}” already exists there.`);
+  await fsp.rename(abs(from), abs(to));
+  for (const kind of ['meta', 'history', 'drafts']) {
+    const a = abs(path.join(META_DIR, kind, from)); const b = abs(path.join(META_DIR, kind, to));
+    if (await exists(a)) { await fsp.mkdir(path.dirname(b), { recursive: true }); await fsp.rename(a, b); }
+  }
   return to;
 });
 handle('file:trash', async (rel) => { await shell.trashItem(abs(rel)); return true; });
@@ -287,7 +342,7 @@ handle('drafts:list', async (rel) => {
   }
   return out.sort((a, b) => a.ctime - b.ctime);
 });
-handle('drafts:write', async (rel, name, content) => { await atomicWrite(path.join(draftsDir(rel), name + '.md'), content); return true; });
+handle('drafts:write', async (rel, name, content, root) => { assertRoot(root); await atomicWrite(path.join(draftsDir(rel), name + '.md'), content); return true; });
 handle('drafts:create', async (rel, name, content) => {
   const dir = draftsDir(rel); await fsp.mkdir(dir, { recursive: true });
   let n = name; let i = 2;
@@ -321,7 +376,15 @@ handle('shell:openInObsidian', async (rel) => {
   return true;
 });
 handle('spell:add', async (w) => { win.webContents.session.addWordToSpellCheckerDictionary(w); return true; });
-handle('app:setNativeTheme', async (mode) => { nativeTheme.themeSource = mode; return true; });
+handle('app:setNativeTheme', async (mode, bg) => {
+  nativeTheme.themeSource = mode;
+  // remember the theme's background so the next launch opens in it, with no flash
+  if (bg && /^#[0-9a-f]{6}$/i.test(bg)) {
+    if (readConfig().windowBg !== bg) writeConfig({ windowBg: bg, windowMode: mode });
+    if (win && !win.isDestroyed()) win.setBackgroundColor(bg);
+  }
+  return true;
+});
 // focus mode can take the window full screen, like Word's focus view
 handle('app:setFullScreen', async (on) => {
   if (!win || win.isDestroyed()) return false;
@@ -364,13 +427,14 @@ function createWindow() {
     x: state.x, y: state.y, width: state.width, height: state.height, minWidth: 900, minHeight: 600,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 16, y: 16 },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : '#faf9f5',
+    backgroundColor: readConfig().windowBg || (nativeTheme.shouldUseDarkColors ? '#262624' : '#faf9f5'),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
+      v8CacheOptions: 'bypassHeatCheck', // cache compiled code from the first run, so later launches skip it
     },
   });
   win.once('ready-to-show', () => {
@@ -438,6 +502,13 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+if (!process.env.DRAFT_TEST_HOOK && !app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+});
+
 app.whenReady().then(async () => {
   protocol.handle('draft', (req) => {
     // draft://vault/<relative path>
@@ -446,13 +517,14 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(abs(rel)).toString());
   });
   const cfg = readConfig();
+  if (cfg.windowMode === 'dark' || cfg.windowMode === 'light') nativeTheme.themeSource = cfg.windowMode;
   if (process.env.DRAFT_VAULT) {
     // dev/testing: open (and seed, if empty) the given folder
     const dir = path.resolve(process.env.DRAFT_VAULT);
     await fsp.mkdir(dir, { recursive: true });
     if (!(await fsp.readdir(dir)).some((n) => !n.startsWith('.'))) await seedVault(dir); // only ever seed an empty folder
     await openVault(dir);
-  } else if (cfg.vaultPath && fs.existsSync(cfg.vaultPath)) { vaultRoot = cfg.vaultPath; await migrateVaultMeta(vaultRoot); startWatcher(); }
+  } else if (cfg.vaultPath && fs.existsSync(cfg.vaultPath)) { vaultRoot = cfg.vaultPath; await migrateVaultMeta(vaultRoot); prefetchedScan = { root: vaultRoot, promise: scanVault() }; prefetchedScan.promise.catch(() => {}); startWatcher(); }
   buildMenu();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

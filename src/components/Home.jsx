@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { SquarePen, Search, CalendarDays, Hash, Waypoints } from 'lucide-react';
-import { excerpt, relTime } from '../lib/vault.js';
+import { SquarePen, Search } from 'lucide-react';
+import { excerpt, relTime, wordCount, splitFrontmatter } from '../lib/vault.js';
 
 function greeting() {
   const h = new Date().getHours();
@@ -13,7 +13,6 @@ function greeting() {
 export default function Home({ files, index, vault, route, navigate, openDoc, createDoc, openPalette, openDaily }) {
   const recent = useMemo(() => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, 14), [files]);
   const tags = useMemo(() => [...index.tags.entries()].sort((a, b) => b[1].size - a[1].size), [index]);
-  const words = useMemo(() => files.reduce((n, f) => n + (f.content.match(/\S+/g)?.length || 0), 0), [files]);
 
   if (route.view === 'tags') {
     const tagged = route.tag ? [...(index.tags.get(route.tag) || [])].map((p) => index.byPath.get(p)).filter(Boolean).sort((a, b) => b.mtime - a.mtime) : null;
@@ -37,14 +36,10 @@ export default function Home({ files, index, vault, route, navigate, openDoc, cr
     <div className="home">
       <div className="home-inner">
         <h1 className="home-greet">{greeting()}</h1>
-        <p className="home-sub">{vault.name} · {files.length} {files.length === 1 ? 'note' : 'notes'} · {words.toLocaleString()} words</p>
+        <p className="home-sub">{vault.name} · {files.length} {files.length === 1 ? 'note' : 'notes'}</p>
         <div className="home-actions">
           <button className="btn btn-primary" onClick={() => createDoc()}><SquarePen size={14} strokeWidth={1.8} />New note<kbd style={{ marginLeft: 4, color: 'inherit', borderColor: 'currentColor', opacity: 0.6, background: 'transparent' }}>⌘N</kbd></button>
           <button className="btn" onClick={() => openPalette('files')}><Search size={14} strokeWidth={1.8} />Jump to…</button>
-          <button className="btn" onClick={openDaily}><CalendarDays size={14} strokeWidth={1.8} />Today</button>
-          <span className="flex" />
-          <button className="btn" onClick={() => navigate({ view: 'tags' })} title="Tags"><Hash size={14} strokeWidth={1.8} /></button>
-          <button className="btn" onClick={() => navigate({ view: 'graph' })} title="Graph"><Waypoints size={14} strokeWidth={1.8} /></button>
         </div>
         <div className="home-section"><span>Recently edited</span></div>
         {recent.length === 0 ? <div className="empty">Nothing here yet. Start a note with ⌘N.</div> : <NoteList notes={recent} openDoc={openDoc} />}

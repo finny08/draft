@@ -24,8 +24,8 @@ npm run build && DRAFT_USER_DATA=/tmp/draft-ud DRAFT_VAULT=~/Desktop/draft-test 
 
 - **Sidebar** (⌘\\): vault switcher, *Jump to…*, Home, recently opened notes, and the file tree (drag notes onto folders to move them, double-click to rename, right-click for more).
 - **Editor**: one centred column, serif text, title is the file name. Select text for a small format bar; Markdown shortcuts work as you type.
-- **Side panel** (⌘⌥\\): Outline, Links, Comments, Version history, Alternate versions, Writing stats, Text settings; Find, Spelling, Graph, Properties and Export under “More”.
-- **Focus mode** (⌘⇧F, Esc to leave): full screen, everything but the words hidden, chrome disappears while you type. Optional paragraph dimming and typewriter scrolling in Settings.
+- **Side panel** (⌘⌥\\): Outline, Links, History and Text. Comments, Alternate versions, Writing stats, Find, Properties and Export are under “More”.
+- **Focus mode** (⌘⇧F, Esc to leave): full screen with nothing but the text. Choose the backdrop in Settings: *Page* (a sheet over a quieter background, like Word), *Plain*, or *Dark room* (soft text on black in any theme). Move the pointer to the top edge for a small bar with an optional word or time goal (shown as a hairline along the bottom), paragraph dimming and typewriter scrolling.
 
 ## Moving fast
 

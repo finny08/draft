@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyTheme, resolveTheme, THEMES } from './lib/themes.js';
 import { buildIndex, sanitizeName, WIKILINK_RE } from './lib/vault.js';
 import { setAssetContext } from './lib/assets.js';
@@ -6,8 +6,9 @@ import Welcome from './components/Welcome.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Home from './components/Home.jsx';
 import DocView from './components/DocView.jsx';
-import GraphView from './components/GraphView.jsx';
-import Settings from './components/Settings.jsx';
+// rarely opened screens load on demand, keeping startup lean
+const GraphView = lazy(() => import('./components/GraphView.jsx'));
+const Settings = lazy(() => import('./components/Settings.jsx'));
 import Palette from './components/Palette.jsx';
 import { ToastHost, toast, PromptModal, IconButton } from './components/ui.jsx';
 import ShortcutsModal from './components/ShortcutsModal.jsx';
@@ -17,7 +18,7 @@ export const DEFAULT_SETTINGS = {
   theme: 'system', editorFont: 'Literata', fontSize: 18, lineHeight: 1.7, measure: 680, layout: 'pageless',
   spellcheck: true, smartQuotes: true, snapshotMinutes: 10, newNoteFolder: '', titleFromFilename: true,
   sidebarOpen: true, panelOpen: false, panelView: 'outline',
-  focusFullscreen: true, dimParagraphs: false, typewriter: false, indentParagraphs: false,
+  focusFullscreen: true, dimParagraphs: false, typewriter: false, indentParagraphs: false, focusStyle: 'page', focusGoal: null,
 };
 
 const MAX_RECENT = 12;
@@ -28,35 +29,44 @@ export default function App() {
   const [files, setFiles] = useState([]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [recentVaults, setRecentVaults] = useState([]);
+  const [missingVaults, setMissingVaults] = useState([]); // recent vault folders that aren't there right now
   const [vaultState, setVaultState] = useState({}); // { [root]: { last, recent: [] } }
   const [route, setRoute] = useState({ view: 'home' });
   const [palette, setPalette] = useState(null); // 'files' | 'commands' | 'vaults' | null
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [prompt, setPrompt] = useState(null);
   const [focus, setFocus] = useState(false);
+  // a focus session spans every note you write in until you leave focus mode
+  const [session, setSession] = useState(null); // { startAt, written, goal: { type: 'words'|'time', value, startAt } | null }
   const [fullscreen, setFullscreen] = useState(false);
   const backStack = useRef([]); const fwdStack = useRef([]);
   const docApi = useRef(null); // exposed by DocView for palette commands
   const appRef = useRef(null);
   const focusOwnsFullscreen = useRef(false);
+  const vaultRootRef = useRef(null); // the open vault, for filtering late watcher events
+  const switching = useRef(false);
 
   // ---------- boot: reopen the last vault straight at the last note ----------
   useEffect(() => {
     (async () => {
-      const cfg = await window.api.config.get();
+      // config, the vault scan (already running since launch) and window state, all at once
+      const [cfg, scanResult, fs] = await Promise.all([
+        window.api.config.get(),
+        window.api.vault.scan().catch(() => null),
+        window.api.isFullScreen().catch(() => false),
+      ]);
       const s = { ...DEFAULT_SETTINGS, ...(cfg.settings || {}) };
       setSettings(s); applyTheme(s.theme);
       setRecentVaults(cfg.recentVaults || []);
+      setMissingVaults(cfg.missingVaults || []);
       const vs = cfg.vaultState || {};
       setVaultState(vs);
-      if (cfg.vaultPath) {
-        try {
-          const scan = await window.api.vault.scan();
-          loadScan(scan);
-          setRoute(startRoute(scan, vs));
-        } catch { /* vault missing */ }
+      if (cfg.vaultPath && scanResult) {
+        vaultRootRef.current = scanResult.root;
+        loadScan(scanResult);
+        setRoute(startRoute(scanResult, vs));
       }
-      setFullscreen(await window.api.isFullScreen().catch(() => false));
+      setFullscreen(fs);
       setBooted(true);
     })();
   }, []);
@@ -113,6 +123,7 @@ export default function App() {
 
   // ---------- live vault events (edits from Obsidian, Finder, sync…) ----------
   useEffect(() => window.api.vault.onEvent((evt) => {
+    if (evt.root && evt.root !== vaultRootRef.current) return; // left over from the vault we just switched away from
     if (evt.type === 'rescan') { loadScan(evt.data); return; }
     setFiles((prev) => {
       let next = prev;
@@ -169,6 +180,13 @@ export default function App() {
     toast(`Created “${rec.name}”`);
   }, [index, openDoc, settings.newNoteFolder, upsertLocal]);
 
+  // Write any pending edits in the open note before something moves files around under it.
+  const flushDoc = useCallback(async () => {
+    if (route.view !== 'doc' || !docApi.current?.flush) return true;
+    try { await docApi.current.flush(); return true; }
+    catch (e) { toast(`Couldn’t save the open note: ${e.message}`, 'error'); return false; }
+  }, [route.view]);
+
   const renamePath = useCallback(async (from, toName, { folder } = {}) => {
     const file = files.find((f) => f.path === from);
     const destFolder = folder ?? (file ? file.folder : from.split('/').slice(0, -1).join('/'));
@@ -176,6 +194,7 @@ export default function App() {
     if (!clean) return from;
     const to = `${destFolder ? destFolder + '/' : ''}${clean}.md`;
     if (to === from) return from;
+    if (!(await flushDoc())) return from;
     try { await window.api.file.rename(from, to); } catch (e) { toast(e.message, 'error'); return from; }
     // keep [[links]] pointing at the renamed note
     const oldName = from.replace(/\.md$/, '').split('/').pop();
@@ -203,15 +222,48 @@ export default function App() {
     });
     if (updated) toast(`Renamed. Updated links in ${updated} ${updated === 1 ? 'note' : 'notes'}.`);
     return to;
-  }, [files, index, upsertLocal, vault]);
+  }, [files, index, upsertLocal, vault, flushDoc]);
+
+  const renameFolder = useCallback(async (from, toName) => {
+    const clean = sanitizeName(toName);
+    if (!clean) return from;
+    const parent = from.split('/').slice(0, -1).join('/');
+    const to = `${parent ? parent + '/' : ''}${clean}`;
+    if (to === from) return from;
+    if (!(await flushDoc())) return from;
+    try { await window.api.file.renameFolder(from, to); } catch (e) { toast(e.message, 'error'); return from; }
+    const move = (p) => (p === from || p.startsWith(from + '/') ? to + p.slice(from.length) : p);
+    // keep path-style links like [[Old folder/Note]] pointing at the right place
+    const prefix = from.toLowerCase() + '/';
+    let updated = 0;
+    for (const f of files) {
+      const next = f.content.replace(WIKILINK_RE, (m, bang, t, h = '', al) => (t.trim().toLowerCase().startsWith(prefix) ? `${bang}[[${to}/${t.trim().slice(from.length + 1)}${h}${al != null ? '|' + al : ''}]]` : m));
+      if (next !== f.content) { await window.api.file.write(move(f.path), next); updated++; }
+    }
+    loadScan(await window.api.vault.scan());
+    if (updated) toast(`Renamed. Updated links in ${updated} ${updated === 1 ? 'note' : 'notes'}.`);
+    setRoute((r) => (r.path ? { ...r, path: move(r.path) } : r));
+    backStack.current = backStack.current.map((r) => (r.path ? { ...r, path: move(r.path) } : r));
+    fwdStack.current = fwdStack.current.map((r) => (r.path ? { ...r, path: move(r.path) } : r));
+    if (vault) setVaultState((prev) => {
+      const cur = prev[vault.root]; if (!cur) return prev;
+      const next = { ...prev, [vault.root]: { last: cur.last && move(cur.last), recent: (cur.recent || []).map(move) } };
+      window.api.config.set({ vaultState: next });
+      return next;
+    });
+    if (settings.newNoteFolder && (settings.newNoteFolder === from || settings.newNoteFolder.startsWith(from + '/'))) updateSettings({ newNoteFolder: move(settings.newNoteFolder) });
+    return to;
+  }, [flushDoc, vault, files, settings.newNoteFolder, updateSettings]);
 
   const trashPath = useCallback(async (path) => {
+    // flush first, or a pending save of the open note would bring it back after trashing
+    if (route.path === path || route.path?.startsWith(path + '/')) await flushDoc();
     await window.api.file.trash(path);
     setFiles((prev) => prev.filter((f) => f.path !== path && !f.path.startsWith(path + '/')));
     setVault((v) => ({ ...v, folders: v.folders.filter((d) => d !== path && !d.startsWith(path + '/')) }));
     if (route.view === 'doc' && (route.path === path || route.path?.startsWith(path + '/'))) navigate({ view: 'home' }, { replace: true });
     toast('Moved to Trash');
-  }, [route, navigate]);
+  }, [route, navigate, flushDoc]);
 
   const duplicatePath = useCallback(async (path) => {
     const f = files.find((x) => x.path === path); if (!f) return;
@@ -243,44 +295,76 @@ export default function App() {
   }), [vault, moveTo]);
 
   // ---------- vaults: switching should be instant and land where you left off ----------
-  const afterVaultLoad = useCallback(async (scan) => {
-    loadScan(scan);
-    backStack.current = []; fwdStack.current = [];
+  // Everything about the new vault is applied in one render, so there's no
+  // frame showing the new vault with the old note (or a flash of Home).
+  const applyVault = useCallback(async (scan) => {
     const cfg = await window.api.config.get();
-    setRecentVaults(cfg.recentVaults || []);
     const vs = cfg.vaultState || {};
+    vaultRootRef.current = scan.root;
+    backStack.current = []; fwdStack.current = [];
+    loadScan(scan);
+    setRecentVaults(cfg.recentVaults || []);
+    setMissingVaults(cfg.missingVaults || []);
     setVaultState(vs);
     setRoute(startRoute(scan, vs));
+    setPalette(null);
   }, []);
-  const switchVault = useCallback(async () => {
-    const scan = await window.api.vault.choose();
-    if (scan) afterVaultLoad(scan);
-  }, [afterVaultLoad]);
-  const openVaultPath = useCallback(async (dir) => {
-    if (vault && dir === vault.root) return;
-    try { afterVaultLoad(await window.api.vault.open(dir)); }
-    catch (e) { toast(`Couldn’t open that vault: ${e.message}`, 'error'); }
-  }, [afterVaultLoad, vault]);
-  const createVault = useCallback(async () => {
-    const scan = await window.api.vault.create('Writing');
-    if (scan) afterVaultLoad(scan);
-  }, [afterVaultLoad]);
+  const refreshVaultList = useCallback(async () => {
+    const cfg = await window.api.config.get();
+    setRecentVaults(cfg.recentVaults || []);
+    setMissingVaults(cfg.missingVaults || []);
+  }, []);
+  // One switch at a time, and only after the open note is safely on disk.
+  const runSwitch = useCallback(async (load) => {
+    if (switching.current) return;
+    switching.current = true;
+    try {
+      if (!(await flushDoc())) return;
+      const scan = await load();
+      if (scan) await applyVault(scan);
+    } catch (e) {
+      const missing = /^MISSING:/.test(e.message) ? e.message.slice(8) : null;
+      if (missing) {
+        toast(`“${missing.split('/').filter(Boolean).pop()}” isn’t there any more. It may have been moved, renamed or be on a drive that isn’t connected.`, 'error');
+        refreshVaultList();
+      } else toast(`Couldn’t open that vault: ${e.message}`, 'error');
+    } finally { switching.current = false; }
+  }, [flushDoc, applyVault, refreshVaultList]);
+  const switchVault = useCallback(() => runSwitch(() => window.api.vault.choose()), [runSwitch]);
+  const openVaultPath = useCallback((dir) => {
+    if (vault && dir === vault.root) return undefined;
+    return runSwitch(() => window.api.vault.open(dir));
+  }, [runSwitch, vault]);
+  const createVault = useCallback(() => runSwitch(() => window.api.vault.create('Writing')), [runSwitch]);
   const forgetVault = useCallback(async (dir) => {
     const next = recentVaults.filter((p) => p !== dir);
     await window.api.config.set({ recentVaults: next });
     setRecentVaults(next);
   }, [recentVaults]);
+  // the vaults worth offering: recent ones that exist right now
+  const liveVaults = useMemo(() => recentVaults.filter((p) => !missingVaults.includes(p)), [recentVaults, missingVaults]);
 
   // ---------- focus mode ----------
   const toggleFocus = useCallback((on) => {
     setFocus((cur) => {
       const next = typeof on === 'boolean' ? on : !cur;
       if (next === cur) return cur;
+      if (next) {
+        const g = settings.focusGoal;
+        setSession({ startAt: Date.now(), written: 0, goal: g ? { ...g, startAt: Date.now() } : null });
+      } else {
+        setSession(null);
+      }
       if (next && settings.focusFullscreen && !fullscreen) { focusOwnsFullscreen.current = true; window.api.setFullScreen(true); }
       if (!next && focusOwnsFullscreen.current) { focusOwnsFullscreen.current = false; window.api.setFullScreen(false); }
       return next;
     });
-  }, [settings.focusFullscreen, fullscreen]);
+  }, [settings.focusFullscreen, settings.focusGoal, fullscreen]);
+  const addSessionWords = useCallback((delta) => setSession((s) => (s ? { ...s, written: s.written + delta } : s)), []);
+  const setFocusGoal = useCallback((g) => {
+    updateSettings({ focusGoal: g ? { type: g.type, value: g.value } : null }); // remembered for next time
+    setSession((s) => (s ? { ...s, goal: g ? { ...g, startAt: Date.now() } : null } : s));
+  }, [updateSettings]);
   useEffect(() => { if (route.view !== 'doc' && focus) toggleFocus(false); }, [route.view, focus, toggleFocus]);
 
   // hide the chrome while typing in focus mode; any mouse movement brings it back
@@ -334,7 +418,7 @@ export default function App() {
     if (id === 'quick-open') { setPalette('files'); return; }
     if (id === 'switch-vault') { setPalette('vaults'); return; }
     if (id === 'focus') { if (route.view === 'doc') toggleFocus(); return; }
-    if (docApi.current?.handle(id)) return;
+    if (route.view === 'doc' && docApi.current?.handle(id)) return;
     commands.find((c) => c.id === id)?.run();
   }, [commands, route.view, toggleFocus]);
 
@@ -345,7 +429,9 @@ export default function App() {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
-      if ((k === 'o' || k === 'k') && !e.shiftKey) { e.preventDefault(); setPalette('files'); }
+      // ⌘K over selected text in the editor makes a link (DocView handles it); anywhere else it jumps
+      const linking = k === 'k' && document.activeElement?.closest?.('.ProseMirror') && !window.getSelection()?.isCollapsed;
+      if ((k === 'o' || k === 'k') && !e.shiftKey) { if (linking) return; e.preventDefault(); setPalette('files'); }
       else if (k === 'o' && e.shiftKey) { e.preventDefault(); setPalette('vaults'); }
       else if (k === 'p' && !e.shiftKey) { e.preventDefault(); setPalette('commands'); }
       else if (k === 'n' && !e.shiftKey) { e.preventDefault(); createDoc({ folder: currentFolder || settings.newNoteFolder }); }
@@ -363,24 +449,24 @@ export default function App() {
   });
 
   if (!booted) return <div className="boot" />;
-  if (!vault) return <><Welcome recent={recentVaults} onOpen={switchVault} onCreate={createVault} onOpenPath={openVaultPath} /><ToastHost /></>;
+  if (!vault) return <><Welcome recent={liveVaults} onOpen={switchVault} onCreate={createVault} onOpenPath={openVaultPath} /><ToastHost /></>;
 
-  const shared = { files, index, vault, settings, updateSettings, navigate, openDoc, createDoc, renamePath, trashPath, duplicatePath, createFolder, moveToFolder, moveTo, route, recentPaths };
+  const shared = { files, index, vault, settings, updateSettings, navigate, openDoc, createDoc, renamePath, renameFolder, trashPath, duplicatePath, createFolder, moveToFolder, moveTo, route, recentPaths };
   const currentFile = route.view === 'doc' ? files.find((f) => f.path === route.path) : null;
   const showSidebar = settings.sidebarOpen && !focus;
   const sidebarToggle = !showSidebar && !focus ? <IconButton label="Show sidebar (⌘\)" onClick={toggleSidebar}><PanelLeft size={16} strokeWidth={1.6} /></IconButton> : null;
 
   return (
-    <div ref={appRef} className={`app${showSidebar ? '' : ' sidebar-hidden'}${focus ? ' is-focus' : ''}${fullscreen ? ' is-fullscreen' : ''}`}>
+    <div ref={appRef} className={`app${showSidebar ? '' : ' sidebar-hidden'}${focus ? ' is-focus' : ''}${fullscreen ? ' is-fullscreen' : ''}`} data-focus-style={focus ? settings.focusStyle || 'page' : undefined}>
       {showSidebar && (
-        <Sidebar {...shared} recentVaults={recentVaults} currentPath={currentFile?.path} onToggle={toggleSidebar}
+        <Sidebar key={vault.root} {...shared} recentVaults={liveVaults} currentPath={currentFile?.path} onToggle={toggleSidebar}
           openPalette={setPalette} onOpenVaultPath={openVaultPath} onChooseVault={switchVault} onCreateVault={createVault}
           openShortcuts={() => setShortcutsOpen(true)} cycleTheme={cycleTheme} />
       )}
       <main className="main">
         {route.view === 'doc' && currentFile ? (
           <DocView
-            key={currentFile.path.toLowerCase()}
+            key={`${vault.root}\n${currentFile.path.toLowerCase()}`}
             file={currentFile}
             {...shared}
             docApi={docApi}
@@ -390,19 +476,22 @@ export default function App() {
             openShortcuts={() => setShortcutsOpen(true)}
             focus={focus}
             toggleFocus={toggleFocus}
+            session={session}
+            addSessionWords={addSessionWords}
+            setFocusGoal={setFocusGoal}
             sidebarToggle={sidebarToggle}
           />
         ) : route.view === 'graph' ? (
-          <Chrome sidebarToggle={sidebarToggle}><GraphView {...shared} /></Chrome>
+          <Chrome sidebarToggle={sidebarToggle}><Suspense fallback={null}><GraphView {...shared} /></Suspense></Chrome>
         ) : route.view === 'settings' ? (
-          <Chrome sidebarToggle={sidebarToggle}><Settings {...shared} recentVaults={recentVaults} onSwitchVault={switchVault} onOpenVaultPath={openVaultPath} /></Chrome>
+          <Chrome sidebarToggle={sidebarToggle}><Suspense fallback={null}><Settings {...shared} recentVaults={liveVaults} onSwitchVault={switchVault} onOpenVaultPath={openVaultPath} /></Suspense></Chrome>
         ) : (
           <Chrome sidebarToggle={sidebarToggle}><Home {...shared} openPalette={setPalette} openDaily={openDaily} /></Chrome>
         )}
       </main>
       {palette && (
         <Palette mode={palette} setMode={setPalette} files={files} index={index} commands={commands} recentPaths={recentPaths}
-          vault={vault} recentVaults={recentVaults} onOpenVaultPath={openVaultPath} onChooseVault={switchVault} onCreateVault={createVault} onForgetVault={forgetVault}
+          vault={vault} recentVaults={liveVaults} onOpenVaultPath={openVaultPath} onChooseVault={switchVault} onCreateVault={createVault} onForgetVault={forgetVault}
           onClose={() => setPalette(null)} openDoc={openDoc} createDoc={createDoc} />
       )}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}

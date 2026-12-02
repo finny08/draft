@@ -193,6 +193,57 @@ const QTaskList = TaskList.extend({
   addStorage() { return { markdown: { serialize(state, node) { state.renderList(node, getListIndent(), () => '- '); } } }; },
 });
 
+// Lists that mix plain items and tasks ("- a\n- [ ] b") stay one list. markdown-it
+// marks the whole list as a task list, so plain items become task items flagged
+// `plain` (no checkbox, written back without "[ ] "). Without this the list split
+// into alternating lists, and one starting with a plain item grew an empty checkbox.
+const QTaskItem = TaskItem.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      plain: { default: false, keepOnSplit: true, parseHTML: (el) => el.getAttribute('data-plain') === 'true', renderHTML: (a) => (a.plain ? { 'data-plain': 'true' } : {}) },
+    };
+  },
+  // plain items keep their place in the list but show no checkbox
+  addNodeView() {
+    const base = this.parent?.();
+    if (!base) return null;
+    return (props) => {
+      const view = base(props);
+      const apply = (node) => {
+        const label = view.dom.querySelector(':scope > label');
+        if (label) { label.style.visibility = node.attrs.plain ? 'hidden' : ''; label.setAttribute('aria-hidden', node.attrs.plain ? 'true' : 'false'); }
+        if (node.attrs.plain) view.dom.setAttribute('data-plain', 'true'); else view.dom.removeAttribute('data-plain');
+      };
+      apply(props.node);
+      const update = view.update;
+      view.update = (node, ...rest) => { const ok = update ? update(node, ...rest) : false; if (ok) apply(node); return ok; };
+      return view;
+    };
+  },
+  addStorage() {
+    return { markdown: {
+      serialize(state, node) {
+        if (!node.attrs.plain) state.write(node.attrs.checked ? '[x] ' : '[ ] ');
+        state.renderContent(node);
+      },
+      parse: {
+        updateDOM(element) {
+          element.querySelectorAll('.task-list-item').forEach((item) => {
+            const input = item.querySelector('input');
+            item.setAttribute('data-type', 'taskItem');
+            if (input) { item.setAttribute('data-checked', input.checked); input.remove(); }
+          });
+          element.querySelectorAll('.contains-task-list > li:not(.task-list-item)').forEach((item) => {
+            item.setAttribute('data-type', 'taskItem');
+            item.setAttribute('data-plain', 'true');
+          });
+        },
+      },
+    } };
+  },
+});
+
 // Checklists stay tight ("- [ ] a\n- [ ] b") like other lists.
 const TightTaskLists = Extension.create({
   name: 'tightTaskLists',
@@ -214,7 +265,7 @@ function textblocks(doc, fn) {
   doc.descendants((node, pos) => {
     if (node.isTextblock) {
       if (node.type.name === 'codeBlock') return false;
-      fn(node, pos, node.textBetween(0, node.content.size, null, '\ufffc'));
+      fn(node, pos, () => node.textBetween(0, node.content.size, null, '\ufffc'));
       return false;
     }
     return true;
@@ -232,23 +283,71 @@ function inCode(node, offset) {
   return found;
 }
 
+// Decorations per paragraph are cached on the (immutable) ProseMirror node, so
+// a keystroke only re-scans the paragraph it changed. The paragraph holding the
+// selection is always recomputed, because links there show their brackets.
+let blockCache = new WeakMap();
+export function resetDecorationCache() { blockCache = new WeakMap(); }
+
+function blockSpecs(node, text, opts, sel) {
+  // sel: [from, to] relative to the block's content, or null when the selection is elsewhere
+  const specs = [];
+  const touches = (a, b) => sel && sel[0] <= b && sel[1] >= a;
+  const resolve = opts.resolve || (() => null);
+  for (const m of text.matchAll(LINK_RE)) {
+    if (inCode(node, m.index)) continue;
+    const a = m.index; const b = a + m[0].length;
+    const embed = m[1] === '!'; const target = m[2]; const heading = m[3] || ''; const alias = m[4];
+    const active = touches(a, b);
+    if (embed && IMG_EXT.test(target)) {
+      specs.push({ w: b, src: resolveAsset(target, true), target });
+      specs.push({ a, b, attrs: { class: active ? 'md-syntax' : 'wl-hide' } });
+      continue;
+    }
+    const resolved = resolve(target);
+    const cls = `wl${resolved || !target ? '' : ' wl-unresolved'}${active ? ' wl-active' : ''}${embed ? ' wl-embed' : ''}`;
+    specs.push({ a, b, attrs: { class: cls, 'data-target': target + heading, title: active ? '' : (resolved ? resolved.replace(/\.md$/, '') : `Create “${target}”`) } });
+    if (active) {
+      specs.push({ a, b: a + 2 + m[1].length, attrs: { class: 'wl-bracket' } });
+      specs.push({ a: b - 2, b, attrs: { class: 'wl-bracket' } });
+    } else {
+      // show the alias, or just the note name for path links like [[Folder/Note]]
+      const slash = target.lastIndexOf('/');
+      const visibleStart = alias != null ? b - 2 - alias.length : a + 2 + m[1].length + (slash >= 0 && !heading ? slash + 1 : 0);
+      specs.push({ a, b: visibleStart, attrs: { class: 'wl-hide' } });
+      specs.push({ a: b - 2, b, attrs: { class: 'wl-hide' } });
+    }
+  }
+  for (const m of text.matchAll(TAG_RE)) {
+    if (/^\d+$/.test(m[2]) || inCode(node, m.index)) continue;
+    const a = m.index + m[1].length;
+    specs.push({ a, b: a + 1 + m[2].length, attrs: { class: 'tag-pill', 'data-tag': m[2] } });
+  }
+  for (const m of text.matchAll(COMMENT_RE)) {
+    if (inCode(node, m.index)) continue;
+    specs.push({ a: m.index, b: m.index + m[0].length, attrs: { class: 'md-comment', title: 'Hidden in Obsidian’s reading view' } });
+  }
+  return specs;
+}
+
 function buildDecorations(state, opts) {
   const decos = [];
   const { from: selFrom, to: selTo } = state.selection;
   const touches = (a, b) => selFrom <= b && selTo >= a;
-  const resolve = opts.resolve || (() => null);
 
-  textblocks(state.doc, (node, pos, text) => {
+  textblocks(state.doc, (node, pos, getText) => {
     const base = pos + 1;
-    for (const m of text.matchAll(LINK_RE)) {
-      if (inCode(node, m.index)) continue;
-      const a = base + m.index; const b = a + m[0].length;
-      const embed = m[1] === '!'; const target = m[2]; const heading = m[3] || ''; const alias = m[4];
-      const active = touches(a, b);
-      const isImage = embed && IMG_EXT.test(target);
-      if (isImage) {
-        const src = resolveAsset(target, true);
-        decos.push(Decoration.widget(b, () => {
+    const selInside = selTo >= base && selFrom <= base + node.content.size;
+    let specs;
+    if (selInside) specs = blockSpecs(node, getText(), opts, [selFrom - base, selTo - base]);
+    else {
+      specs = blockCache.get(node);
+      if (!specs) { specs = blockSpecs(node, getText(), opts, null); blockCache.set(node, specs); }
+    }
+    for (const sp of specs) {
+      if (sp.w != null) {
+        const { src, target } = sp;
+        decos.push(Decoration.widget(base + sp.w, () => {
           const wrap = document.createElement('span');
           wrap.className = 'embed-image';
           const img = document.createElement('img');
@@ -256,47 +355,24 @@ function buildDecorations(state, opts) {
           wrap.appendChild(img);
           return wrap;
         }, { side: 1, key: `img-${target}` }));
-        decos.push(Decoration.inline(a, b, { class: active ? 'md-syntax' : 'wl-hide' }));
-        continue;
-      }
-      const resolved = resolve(target);
-      const cls = `wl${resolved || !target ? '' : ' wl-unresolved'}${active ? ' wl-active' : ''}${embed ? ' wl-embed' : ''}`;
-      decos.push(Decoration.inline(a, b, { class: cls, 'data-target': target + heading, title: active ? '' : (resolved ? resolved.replace(/\.md$/, '') : `Create “${target}”`) }));
-      if (active) {
-        decos.push(Decoration.inline(a, a + 2 + m[1].length, { class: 'wl-bracket' }));
-        decos.push(Decoration.inline(b - 2, b, { class: 'wl-bracket' }));
-      } else {
-        // show the alias, or just the note name for path links like [[Folder/Note]]
-        const slash = target.lastIndexOf('/');
-        const visibleStart = alias != null ? b - 2 - alias.length : a + 2 + m[1].length + (slash >= 0 && !heading ? slash + 1 : 0);
-        decos.push(Decoration.inline(a, visibleStart, { class: 'wl-hide' }));
-        decos.push(Decoration.inline(b - 2, b, { class: 'wl-hide' }));
-      }
-    }
-    for (const m of text.matchAll(TAG_RE)) {
-      if (/^\d+$/.test(m[2]) || inCode(node, m.index)) continue;
-      const a = base + m.index + m[1].length; const b = a + 1 + m[2].length;
-      decos.push(Decoration.inline(a, b, { class: 'tag-pill', 'data-tag': m[2] }));
-    }
-    for (const m of text.matchAll(COMMENT_RE)) {
-      if (inCode(node, m.index)) continue;
-      decos.push(Decoration.inline(base + m.index, base + m.index + m[0].length, { class: 'md-comment', title: 'Hidden in Obsidian’s reading view' }));
+      } else if (sp.b > sp.a) decos.push(Decoration.inline(base + sp.a, base + sp.b, sp.attrs));
     }
   });
 
-  // callouts: > [!type] Title
+  // callouts: > [!type] Title  (never descend into paragraph text)
   state.doc.descendants((node, pos) => {
+    if (node.isTextblock) return false;
     if (node.type.name !== 'blockquote') return true;
     const first = node.firstChild;
     if (!first || !first.isTextblock) return false;
-    const text = first.textBetween(0, first.content.size, null, '\ufffc');
+    const text = first.textBetween(0, first.content.size, null, '￼');
     const m = CALLOUT_RE.exec(text);
     if (!m) return true;
     const type = m[1].toLowerCase();
     decos.push(Decoration.node(pos, pos + node.nodeSize, { class: `callout callout-${type}`, 'data-callout': type }));
     const a = pos + 2; const b = a + m[0].length;
     decos.push(Decoration.inline(a, b, { class: touches(a, b) ? 'callout-marker callout-marker-active' : 'callout-marker', 'data-callout': type }));
-    const nl = text.indexOf('\ufffc');
+    const nl = text.indexOf('￼');
     const titleEnd = pos + 2 + (nl >= 0 ? nl : text.length);
     if (titleEnd > b) decos.push(Decoration.inline(b, titleEnd, { class: 'callout-title' }));
     return true;
@@ -315,7 +391,10 @@ export const ObsidianSyntax = Extension.create({
       key: obsidianKey,
       state: {
         init: (_, state) => buildDecorations(state, opts),
-        apply: (tr, old, _o, state) => (tr.docChanged || tr.selectionSet || tr.getMeta(obsidianKey) ? buildDecorations(state, opts) : old.map(tr.mapping, tr.doc)),
+        apply: (tr, old, _o, state) => {
+          if (tr.getMeta(obsidianKey)) resetDecorationCache();
+          return tr.docChanged || tr.selectionSet || tr.getMeta(obsidianKey) ? buildDecorations(state, opts) : old.map(tr.mapping, tr.doc);
+        },
       },
       props: {
         decorations(state) { return obsidianKey.getState(state); },
@@ -494,7 +573,7 @@ export function buildExtensions({ resolve, onOpenLink, onOpenTag, onHoverLink, s
     QImage, QHighlight, TextStyle, QColor,
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     Placeholder.configure({ placeholder: placeholder || 'Start writing…' }),
-    QTaskList, TaskItem.configure({ nested: true }), TightTaskLists,
+    QTaskList, QTaskItem.configure({ nested: true }), TightTaskLists,
     Table.configure({ resizable: false }), TableRow, TableHeader, TableCell,
     ...(smartQuotes ? [Typography.configure({ oneHalf: false, oneQuarter: false, threeQuarters: false, plusMinus: false, notEqual: false, laquo: false, raquo: false, multiplication: false, superscriptTwo: false, superscriptThree: false, copyright: false, registeredTrademark: false, trademark: false, servicemark: false, leftArrow: false, rightArrow: false })] : []),
     Markdown.configure({ html: true, tightLists: true, bulletListMarker: '-', linkify: false, breaks: true, transformPastedText: true, transformCopiedText: true }),
