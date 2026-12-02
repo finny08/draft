@@ -1,0 +1,143 @@
+// Vault indexing: link resolution, backlinks and tags, Obsidian-style.
+
+export const WIKILINK_RE = /(!?)\[\[([^\]\n|#^]*)(#[^\]\n|]*)?(?:\|([^\]\n]*))?\]\]/g;
+export const TAG_RE = /(^|[\s(])#([\p{L}\p{N}_][\p{L}\p{N}_/-]*)/gu;
+
+export function splitFrontmatter(src) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(src);
+  if (!m) return { frontmatter: '', body: src };
+  return { frontmatter: m[0], body: src.slice(m[0].length) };
+}
+
+// Minimal YAML reader for flat properties (what Obsidian's Properties view edits).
+export function parseProps(frontmatter) {
+  if (!frontmatter) return [];
+  const inner = frontmatter.replace(/^---\r?\n/, '').replace(/\r?\n---[ \t]*(\r?\n)?$/, '');
+  const props = []; let cur = null;
+  for (const line of inner.split(/\r?\n/)) {
+    const kv = /^([^\s:#][^:]*):\s*(.*)$/.exec(line);
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (kv) { cur = { key: kv[1].trim(), value: kv[2].trim() }; props.push(cur); }
+    else if (item && cur) { cur.list = cur.list || []; cur.list.push(item[1].trim()); }
+  }
+  return props.map((p) => ({ key: p.key, value: p.list ? p.list.join(', ') : p.value.replace(/^["']|["']$/g, '') }));
+}
+export function serializeProps(props) {
+  const clean = props.filter((p) => p.key.trim());
+  if (!clean.length) return '';
+  const lines = clean.map((p) => {
+    const v = p.value.trim();
+    if ((p.key === 'tags' || p.key === 'aliases') && v.includes(',')) return `${p.key}:\n${v.split(',').map((s) => `  - ${s.trim()}`).join('\n')}`;
+    return `${p.key}: ${/[:#\[\]{}]/.test(v) ? JSON.stringify(v) : v}`;
+  });
+  return `---\n${lines.join('\n')}\n---\n`;
+}
+
+export function stripMarkdown(md) {
+  return md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/%%[\s\S]*?%%/g, ' ')
+    .replace(/!\[\[[^\]]*\]\]/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(WIKILINK_RE, (_m, _e, t, _h, a) => a || t)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+(\[[ xX]\]\s+)?/gm, '')
+    .replace(/\[![\w-]+\][+-]?/g, '')
+    .replace(/[*_~=`|]/g, '')
+    .replace(/^-{3,}$/gm, '');
+}
+
+export function excerpt(content, n = 160) {
+  const { body } = splitFrontmatter(content);
+  const lines = body.split('\n');
+  if (lines[0] && /^#\s/.test(lines[0])) lines.shift();
+  return stripMarkdown(lines.join('\n')).replace(/\s+/g, ' ').trim().slice(0, n);
+}
+
+export function wordCount(text) {
+  const m = text.match(/[\p{L}\p{N}’'-]+/gu);
+  return m ? m.length : 0;
+}
+
+export function buildIndex(files) {
+  const byPath = new Map();
+  const byName = new Map(); // lowercase basename -> [paths]
+  for (const f of files) {
+    byPath.set(f.path, f);
+    const k = f.name.toLowerCase();
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(f.path);
+  }
+  const resolve = (target, fromPath) => {
+    if (!target) return fromPath || null;
+    let t = target.trim().replace(/\\/g, '/');
+    if (t.toLowerCase().endsWith('.md')) t = t.slice(0, -3);
+    const lower = t.toLowerCase();
+    for (const f of files) if (f.path.slice(0, -3).toLowerCase() === lower) return f.path;
+    const base = lower.split('/').pop();
+    const cands = byName.get(base);
+    if (!cands) return null;
+    if (cands.length === 1) return cands[0];
+    const folder = fromPath ? fromPath.split('/').slice(0, -1).join('/') : '';
+    return cands.find((p) => p.startsWith(folder + '/')) || cands.sort((a, b) => a.length - b.length)[0];
+  };
+
+  const outgoing = new Map(); const backlinks = new Map(); const tags = new Map(); const unresolved = new Map();
+  for (const f of files) {
+    const { body, frontmatter } = splitFrontmatter(f.content || '');
+    const outs = [];
+    const scan = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+    for (const m of scan.matchAll(WIKILINK_RE)) {
+      const target = m[2];
+      const resolved = resolve(target, f.path);
+      outs.push({ target, resolved, embed: !!m[1], alias: m[4] });
+      if (resolved) {
+        if (!backlinks.has(resolved)) backlinks.set(resolved, new Map());
+        const bl = backlinks.get(resolved);
+        bl.set(f.path, (bl.get(f.path) || 0) + 1);
+      } else if (!m[1] || !/\.\w+$/.test(target)) {
+        const k = target.trim();
+        if (k) { if (!unresolved.has(k)) unresolved.set(k, new Set()); unresolved.get(k).add(f.path); }
+      }
+    }
+    outgoing.set(f.path, outs);
+    const ftags = new Set();
+    for (const m of scan.matchAll(TAG_RE)) if (!/^\d+$/.test(m[2])) ftags.add(m[2]);
+    for (const p of parseProps(frontmatter)) if (p.key === 'tags') p.value.split(/[,\s]+/).filter(Boolean).forEach((t) => ftags.add(t.replace(/^#/, '')));
+    for (const t of ftags) { if (!tags.has(t)) tags.set(t, new Set()); tags.get(t).add(f.path); }
+    f._tags = [...ftags];
+  }
+  return { byPath, resolve, outgoing, backlinks, tags, unresolved };
+}
+
+export function relTime(ts) {
+  const s = (Date.now() - ts) / 1000;
+  if (s < 45) return 'Just now';
+  const units = [[60, 'minute'], [3600, 'hour'], [86400, 'day'], [604800, 'week'], [2629800, 'month'], [31557600, 'year']];
+  let label = 'minute'; let val = 1;
+  for (let i = 0; i < units.length; i++) {
+    const [size, name] = units[i];
+    const next = units[i + 1];
+    if (!next || s < next[0]) { val = Math.max(1, Math.round(s / size)); label = name; break; }
+  }
+  return `${val} ${label}${val === 1 ? '' : 's'} ago`;
+}
+
+// Subsequence fuzzy match with a score; lower is better.
+export function fuzzy(query, text) {
+  if (!query) return 0;
+  const q = query.toLowerCase(); const t = text.toLowerCase();
+  const idx = t.indexOf(q);
+  if (idx >= 0) return idx === 0 ? -1000 + t.length : idx * 2 + t.length / 10;
+  let ti = 0; let score = 0; let last = -1;
+  for (const ch of q) {
+    const found = t.indexOf(ch, ti);
+    if (found < 0) return null;
+    score += found - last - 1;
+    last = found; ti = found + 1;
+  }
+  return 100 + score + t.length / 10;
+}
+
+export const sanitizeName = (s) => s.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim();
