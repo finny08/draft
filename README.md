@@ -2,6 +2,10 @@
 
 A calm, fast writing app on top of an Obsidian-compatible Markdown vault. Every note is a plain `.md` file in a folder you choose, so the same folder opens in Obsidian. (Formerly “Quire”.)
 
+![Draft's home screen](docs/images/home.png)
+
+Built with Electron, React and Vite, for Apple silicon Macs.
+
 ## Run
 
 ```bash
